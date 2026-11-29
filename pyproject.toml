@@ -144,6 +144,9 @@ include = [
     # Vendored HIP headers (build-time only) so source builds work on hosts
     # without a ROCm install. Not mapped into the wheel at runtime.
     "3rdparty/hip-headers/include",
+    # Build-time TVM patches (applied by cmake/load_tvm.cmake at configure
+    # time). Not mapped into the wheel at runtime.
+    "3rdparty/patches/**",
     "testing/**",
     "examples/**",
 ]

@@ -1,0 +1,244 @@
+diff --git a/src/target/z3/z3_prover_on.cc b/src/target/z3/z3_prover_on.cc
+index fdc94b7..5bbc952 100644
+--- a/src/target/z3/z3_prover_on.cc
++++ b/src/target/z3/z3_prover_on.cc
+@@ -155,10 +155,32 @@ public:
+   std::function<void()> EnterConstraint(const PrimExpr& constraint, bool is_assume=false) {
+     scope_stack_.push_back({});
+     scope_stack_.back().push_back(Scope{Scope::Constraint, Var(), PrimExpr(), PrimExpr(), PrimExpr(), constraint});
+-    solver.push();
+-    this->is_assume = is_assume;
+-    solver.add(VisitBool(constraint));
+-    this->is_assume = false;
++    // solver.push()/add() run z3 simplify/internalize and can throw the same
++    // resource exceptions as solver.check() (see CanProve). Keep the solver
++    // stack balanced on failure: pop only if the push itself succeeded, roll
++    // back the scope entry, and return a no-op recovery function so the caller
++    // does not pop a level that was never pushed. The constraint simply stays
++    // out of the z3 view, which weakens CanProve conservatively, the same
++    // fallback direction as a disabled z3 prover.
++    bool pushed = false;
++    try {
++      solver.push();
++      pushed = true;
++      this->is_assume = is_assume;
++      solver.add(VisitBool(constraint));
++      this->is_assume = false;
++    } catch (z3::exception const& e) {
++      this->is_assume = false;
++      if (pushed) {
++        try { solver.pop(); } catch (...) {}
++      }
++      scope_stack_.pop_back();
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::EnterConstraint: z3 api exception swallowed, "
++                   "skipping constraint scope: "
++                << e.msg();
++      return []() {};
++    }
+     auto side_effect_exprs = std::move(side_effect_exprs_);
+     side_effect_exprs_.clear();
+     if(is_assume) {
+@@ -227,54 +249,92 @@ public:
+   bool CanProve(const PrimExpr &expr) {
+     if (CheckTrivilBadCases(expr)) return false;
+     if (!IsValidDType(expr->dtype)) return false;
+-    z3::expr_vector constr(*ctx);
+-    constr.push_back(!ConvertBool(expr));
+-    auto result = solver.check(constr);
+-    constr.pop_back();
+-    return result == z3::unsat;
++    // Z3 can throw recoverable resource exceptions (e.g. nlsat "max. memory
++    // exceeded" when the process-wide Z3 allocation counter crosses its limit,
++    // see upstream issue Z3Prover/z3#7822). Swallow them and conservatively
++    // report the expression as unprovable, which is the same fallback semantics
++    // as an rlimit timeout, so compilation continues unharmed.
++    try {
++      z3::expr_vector constr(*ctx);
++      constr.push_back(!ConvertBool(expr));
++      auto result = solver.check(constr);
++      constr.pop_back();
++      return result == z3::unsat;
++    } catch (z3::exception const& e) {
++      LOG(INFO) << "Z3Prover::CanProve: z3 exception swallowed, returning unprovable: "
++                << e.msg();
++      return false;
++    }
+   }
+ 
+   /// @brief Binded
+   /// @brief Bind a variable to a value or a range
+   void Bind(const Var & var, const PrimExpr & value, bool allow_override = false) {
+     if (!IsValidDType(var->dtype)) return;
+-    scope_stack_.back().push_back(Scope{
+-      Scope::BindValue,
+-      var,
+-      value
+-    });
+-    // we add the binding whenever the value is pure,
+-    // because non-pure parts are handling by creating free variables in VisitExpr
+-    memo_.emplace(var, ConvertInt(value));
++    // ConvertInt hits z3 (Create()/add()) and can throw resource exceptions.
++    // Swallow them and leave the var unbound: free-variable semantics is
++    // conservative for CanProve. Roll back the scope entry added for this
++    // binding; partial memo_ entries are valid z3 exprs and are kept.
++    try {
++      scope_stack_.back().push_back(Scope{
++        Scope::BindValue,
++        var,
++        value
++      });
++      // we add the binding whenever the value is pure,
++      // because non-pure parts are handling by creating free variables in VisitExpr
++      memo_.emplace(var, ConvertInt(value));
++    } catch (z3::exception const& e) {
++      if (!scope_stack_.back().empty()) {
++        scope_stack_.back().pop_back();
++      }
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::Bind(value): z3 api exception swallowed, "
++                   "leaving var unbound: "
++                << e.msg();
++    }
+   }
+ 
+   /// @brief Bind a variable to a range
+   void Bind(const Var & var, const Range & range, bool allow_override = false) {
+     if (!IsValidDType(var->dtype)) return;
+-    scope_stack_.back().push_back(Scope{
+-      Scope::BindRange,
+-      var,
+-      PrimExpr(),
+-      range->min,
+-      range->extent
+-    });
+-    // 1. Create a placeholder for the var, and save it in the memo
+-    //    if the var is overrided later, we can just update the memo, and the old placeholder will be ignored
+-    auto var_expr = Create(var.as<PrimExprNode>());
+-    memo_.emplace(var, var_expr);
+-
+-    // 2. Add constraint on the placeholder
+-    //    when min_expr >= max_expr, the range is empty, which is under undefined behavior
+-    //    instead of adding an unsat constraint, we just skip the range constraint to leave it a free var
+-    if(tirx::is_const_int(range->min) && tirx::is_const_int(range->min + range->extent)) {
+-      int64_t min_value = *tirx::as_const_int(range->min);
+-      int64_t max_value = *tirx::as_const_int(range->min + range->extent);
+-      if(min_value < max_value) {
+-        solver.add(ctx->int_val(min_value) <= var_expr);
+-        solver.add(var_expr < ctx->int_val(max_value));
++    // Create()/add() can throw z3 resource exceptions (see EnterConstraint).
++    // Swallow them and leave the var an unbound free variable, rolling back
++    // the scope entry added for this binding.
++    try {
++      scope_stack_.back().push_back(Scope{
++        Scope::BindRange,
++        var,
++        PrimExpr(),
++        range->min,
++        range->extent
++      });
++      // 1. Create a placeholder for the var, and save it in the memo
++      //    if the var is overrided later, we can just update the memo, and the old placeholder will be ignored
++      auto var_expr = Create(var.as<PrimExprNode>());
++      memo_.emplace(var, var_expr);
++
++      // 2. Add constraint on the placeholder
++      //    when min_expr >= max_expr, the range is empty, which is under undefined behavior
++      //    instead of adding an unsat constraint, we just skip the range constraint to leave it a free var
++      if(tirx::is_const_int(range->min) && tirx::is_const_int(range->min + range->extent)) {
++        int64_t min_value = *tirx::as_const_int(range->min);
++        int64_t max_value = *tirx::as_const_int(range->min + range->extent);
++        if(min_value < max_value) {
++          solver.add(ctx->int_val(min_value) <= var_expr);
++          solver.add(var_expr < ctx->int_val(max_value));
++        }
++      } else {
++        solver.add(ConvertBool(range->extent <= 0 || (range->min <= var && var < range->min + range->extent)));
+       }
+-    } else {
+-      solver.add(ConvertBool(range->extent <= 0 || (range->min <= var && var < range->min + range->extent)));
++    } catch (z3::exception const& e) {
++      if (!scope_stack_.back().empty()) {
++        scope_stack_.back().pop_back();
++      }
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::Bind(range): z3 api exception swallowed, "
++                   "leaving var unbound: "
++                << e.msg();
+     }
+   }
+ 
+@@ -363,8 +423,18 @@ public:
+   }
+ 
+   ffi::String GetModel(const PrimExpr & expr) {
++    // check()/get_model() can throw the same z3 resource exceptions as
++    // CanProve's solve (see the comment there). Keep the solver stack
++    // balanced (pop only if the push succeeded) and restore the model flag,
++    // then return an empty string: the only caller (verify_parallel_loop)
++    // uses the model to print a WARNING counterexample, so an empty model
++    // merely drops the diagnostic, the same degraded-but-harmless direction
++    // as a disabled z3 prover.
++    bool pushed = false;
++    try {
+     solver.set("model", true);
+     solver.push();
++    pushed = true;
+     solver.add(!ConvertBool(expr));
+     auto result = solver.check();
+     ffi::String model_str;
+@@ -384,6 +454,17 @@ public:
+     solver.pop();
+     solver.set("model", false);
+     return model_str;
++    } catch (z3::exception const& e) {
++      if (pushed) {
++        try { solver.pop(); } catch (...) {}
++      }
++      try { solver.set("model", false); } catch (...) {}
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::GetModel: z3 api exception swallowed, "
++                   "returning empty model: "
++                << e.msg();
++      return "";
++    }
+   }
+ 
+   /*!
+@@ -404,8 +485,18 @@ public:
+       return -1;
+     }
+ 
++    // The AllSAT loop (check/get_model/add) can throw z3 resource exceptions.
++    // Keep the solver stack balanced (pop only if the push succeeded) and
++    // restore the model flag, then return -1, the documented "on error"
++    // value: both callers treat it conservatively, matching the z3-disabled
++    // fallback. Do not return -2; that value means the min_consecutive
++    // requirement was not met and routes callers through a different path.
++    bool pushed = false;
++    try {
++
+     solver.set("model", true);
+     solver.push();
++    pushed = true;
+ 
+     // Convert the TVM variable to Z3 expression
+     z3::expr z3_var = VisitInt(var);
+@@ -473,6 +564,17 @@ public:
+     }
+ 
+     return count;
++    } catch (z3::exception const& e) {
++      if (pushed) {
++        try { solver.pop(); } catch (...) {}
++      }
++      try { solver.set("model", false); } catch (...) {}
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::CountSatisfyingValues: z3 api exception swallowed, "
++                   "returning -1: "
++                << e.msg();
++      return -1;
++    }
+   }
+ 
+ private:
