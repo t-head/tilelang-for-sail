@@ -171,6 +171,9 @@ def compile_ppu(
     ppu_inc = os.path.join(ppu_sdk, "targets", "x86_64-linux", "include")
     if os.path.isdir(ppu_inc):
         cmd_options += ["-I" + ppu_inc]
+        # Newer SDKs move cooperative_groups/cub/thrust into include/sail/;
+        # hgcc ignores this -I on older SDKs where the directory is absent.
+        cmd_options += ["-I" + os.path.join(ppu_inc, "sail")]
 
     # actlize (pure PPU library, replaces cutlass)
     if ACTLIZE_INCLUDE_DIR:
