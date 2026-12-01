@@ -2,8 +2,8 @@
 
 SWZL loads require a full- or half-bank shared layout and a fragment
 mapping that matches a 2x2 packet of 8-row matrices. Incompatible packet
-shapes use per-row matrix loads. Coverage includes both register orders,
-b16 transposition, slices, packed b8 copies, and GEMM-inferred layouts.
+shapes use per-row matrix loads. Coverage includes both block orders, b16
+transposition, slices, packed b8 copies, and GEMM-inferred layouts.
 """
 
 import re
@@ -113,6 +113,36 @@ def test_swzl_b16_trans_full_bank():
     data = torch.randint(-128, 128, shape, generator=generator, device="cuda", dtype=torch.int32).to(torch.bfloat16)
     out = kernel(data)
     torch.testing.assert_close(out, data[:, :16], rtol=0, atol=0)
+
+
+@tilelang.testing.requires_ppu_compute_version(1, 5)
+def test_swzl_b16_trans_half_bank():
+    """bf16 transposed fragment, 64B swizzle (mode 1), uses the trans helper."""
+    shape = (32, 32)
+    frag_shape = (16, 16)
+    frag_layout = make_gemm_fragment_8x8_transposed().repeat([frag_shape[0] // 8, frag_shape[1] // 8], repeat_on_thread=False)
+
+    @T.prim_func
+    def main(A: T.Tensor(shape, "bfloat16"), B: T.Tensor(frag_shape, "bfloat16")):
+        with T.Kernel(1, threads=32):
+            shared = T.alloc_shared(shape, "bfloat16")
+            fragment = T.alloc_fragment(frag_shape, "bfloat16")
+            T.annotate_layout({shared: make_half_bank_swizzled_layout(shared), fragment: frag_layout})
+            T.copy(A, shared)
+            T.copy(shared[0 : frag_shape[0], 0 : frag_shape[1]], fragment)
+            T.copy(fragment, B)
+
+    kernel = tilelang.compile(main, out_idx=[-1])
+    source = kernel.get_kernel_source()
+    calls = re.findall(re.escape(SWZL_TRANS) + r"\([^;]+;", source)
+    assert len(calls) > 0, f"Expected {SWZL_TRANS} in generated CUDA source"
+    for call in calls:
+        assert call.rstrip().endswith(", 1, 1);"), f"Unexpected swzl trans tail: {call}"
+
+    generator = torch.Generator(device="cuda").manual_seed(0)
+    data = torch.randint(-128, 128, shape, generator=generator, device="cuda", dtype=torch.int32).to(torch.bfloat16)
+    out = kernel(data)
+    torch.testing.assert_close(out, data[: frag_shape[0], : frag_shape[1]], rtol=0, atol=0)
 
 
 @tilelang.testing.requires_ppu_compute_version(1, 5)
