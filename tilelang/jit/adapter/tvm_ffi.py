@@ -376,14 +376,16 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
             elif has_host_mapped_params and out_device is None:
                 # CPU tensors do not propagate an accelerator stream through
                 # DLPack. All-host signatures still follow Torch's capture.
-                if self.target.kind.name == "ascend":
+                # PPU shares the Ascend shape: its stream context lives under
+                # kDLPPU, not under Torch's CUDA device type.
+                if self.target.kind.name in ("ascend", "ppu"):
                     if current_device_functor is None:
                         current_device_functor = self.get_current_device_functor()
                     device = current_device_functor()
                     self._prepare_torch_device(device)
                     stream = self.get_current_stream_functor(device)()
                     stream_context = use_raw_stream(runtime.device(self.target.get_target_device_type(), device.index), stream)
-                elif self.target.kind.name in ("cuda", "ppu"):
+                elif self.target.kind.name == "cuda":
                     stream_context = use_torch_stream()
                 else:
                     raise ValueError(f"Host-mapped buffers are not supported for target {self.target.kind.name!r}")

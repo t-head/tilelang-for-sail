@@ -51,6 +51,21 @@ def tilelang_callback_ppu_validate(device_mod, target):
             )
 
 
+def _ppu_compiler_module(execution_backend: str = "tvm_ffi", pass_config=None):
+    # The cython launcher links with the hgcc binary; tvm_ffi and hgrtc honor tl.ppu_compiler.
+    if execution_backend == "cython":
+        return hgcc
+    compiler = str((pass_config or {}).get(PassConfigKey.TL_PPU_COMPILER, "hgcc"))
+
+    if compiler == "hgcc":
+        return hgcc
+    if compiler == "hgrtc":
+        from tilelang.contrib import hgrtc
+
+        return hgrtc
+    raise ValueError(f"Unsupported PPU compiler {compiler!r}; expected 'hgcc' or 'hgrtc'")
+
+
 def tilelang_callback_ppu_compile(code, target, pass_config=None):
     cfg = pass_config or {}
     options: list[str] = []
@@ -62,6 +77,14 @@ def tilelang_callback_ppu_compile(code, target, pass_config=None):
     elif extra_flags:
         for flag in extra_flags:
             options.extend(shlex.split(flag) if isinstance(flag, str) else [str(flag)])
+
+    compiler = str(cfg.get(PassConfigKey.TL_PPU_COMPILER, "hgcc"))
+    if compiler == "hgrtc":
+        from tilelang.contrib import hgrtc
+
+        return hgrtc.compile_ppu(code, target=target, options=options, verbose=env.get_default_verbose())
+    if compiler != "hgcc":
+        raise ValueError(f"Unsupported PPU compiler {compiler!r}; expected 'hgcc' or 'hgrtc'")
     return hgcc.compile_ppu(code, target=target, options=options, verbose=env.get_default_verbose())
 
 
@@ -78,6 +101,7 @@ BACKEND = register_backend(
             )
         },
         execution_backends=execution_backend.PPU_EXECUTION_BACKENDS,
+        toolchain_stamp=lambda backend, cfg: _ppu_compiler_module(backend, cfg).toolchain_stamp(),
         host_codegens=STANDARD_HOST_CODEGENS,
         callbacks={
             "tilelang_callback_ppu_validate": tilelang_callback_ppu_validate,

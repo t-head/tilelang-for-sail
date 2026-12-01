@@ -442,6 +442,8 @@ class CythonKernelAdapter(BaseKernelAdapter):
     def _get_host_mapped_pointer(self):
         if is_ascend_target(self.target) and get_host_mapped_params(self.prim_func):
             return tvm.get_global_func("tl.ascend.get_host_mapped_pointer")
+        if is_ppu_target(self.target) and get_host_mapped_params(self.prim_func):
+            return tvm.get_global_func("tl.ppu.get_host_mapped_pointer")
         return None
 
     def _process_buffer_device(self) -> dict[tirx.Var, tuple[int, torch.device]]:

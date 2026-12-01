@@ -121,7 +121,7 @@ def annotate_host_mapped_buffers(*buffers):
             with T.Kernel(T.ceildiv(N, 128), threads=128) as block:
                 ...
 
-    Supported by the CUDA and Ascend Cython and TVM-FFI launchers. Annotated
+    Supported by the CUDA, PPU and Ascend Cython and TVM-FFI launchers. Annotated
     buffers must be supplied explicitly as CPU tensors with registered/mapped
     storage. On Ascend, ``pin_memory=True`` additionally requires host mapping,
     e.g. ``PYTORCH_NPU_ALLOC_CONF=pinned_mem_register:True`` before torch_npu

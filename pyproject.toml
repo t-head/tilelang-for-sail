@@ -35,8 +35,10 @@ dependencies = [
     "cloudpickle",
     "ml-dtypes",
     "numpy>=1.23.5",
-    "psutil",
-    "torch",
+    # Fork lower bounds for the security SCA gate (psutil CVE-2019-18874;
+    # torch per the scan's fix mapping). Review at the next upstream sync.
+    "psutil>=5.6.6",
+    "torch>=2.13.0",
     "torch>=2.4; platform_system == 'Darwin'",
     # jit-compiling a torch extension needs setuptools
     "setuptools; platform_system == 'Darwin'",

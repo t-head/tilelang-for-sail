@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
+from functools import cache
 
 from tilelang import tvm as tvm
 from tilelang.env import TILELANG_TEMPLATE_PATH, ACTLIZE_INCLUDE_DIR, env
@@ -29,6 +31,21 @@ def _find_ppu_sdk() -> str:
 def get_hgcc_compiler() -> str:
     """Get the path to the hgcc compiler binary."""
     return os.path.join(_find_ppu_sdk(), "bin", "hgcc")
+
+
+@cache
+def get_hgcc_version() -> str:
+    """Release version of the selected hgcc, cached for this process."""
+    out = subprocess.run([get_hgcc_compiler(), "--version"], capture_output=True, text=True, check=True).stdout
+    match = re.search(r"Release version\s+(\S+)", out)
+    if not match:
+        raise RuntimeError(f"Cannot parse hgcc release version from: {out!r}")
+    return match.group(1)
+
+
+def toolchain_stamp() -> dict[str, str]:
+    """Identity of the selected hgcc compiler for cache keys."""
+    return {"hgcc": get_hgcc_version()}
 
 
 def get_target_compute_version(target=None):

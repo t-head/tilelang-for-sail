@@ -290,7 +290,9 @@ def test_force_gemm_n8_uint8_unsupported_dtype():
         T.int32,
         T.int32,
     )
-    with pytest.raises(Exception, match="compatibility retry was already attempted"):
+    # The AllowPPUMMA dtype gate (upstream #3245/#3439 port) may reject uint8
+    # earlier than the micro-tile retry path; both are fail-fast rejections.
+    with pytest.raises(Exception, match=r"(compatibility retry was already attempted|T.gemm requires a native PPU MMA atom)"):
         tilelang.compile(
             program,
             out_idx=[2],

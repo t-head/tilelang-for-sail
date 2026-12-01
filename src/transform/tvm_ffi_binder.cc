@@ -1029,7 +1029,9 @@ void TVMFFIABIBuilder::BindDLTensors(
             << "Host-mapped buffers require a CUDA, Ascend or PPU device";
         const char *host_mapped_pointer_func =
             type->value == kDLExtDev ? "tl.ascend.get_host_mapped_pointer"
-                                     : "tl.cuda.get_host_mapped_pointer";
+            : type->value == DLDeviceType::kDLPPU
+                ? "tl.ppu.get_host_mapped_pointer"
+                : "tl.cuda.get_host_mapped_pointer";
         data_ptr = Call(DataType::Handle(), builtin::tvm_call_packed(),
                         {StringImm(host_mapped_pointer_func), data_ptr});
       }
