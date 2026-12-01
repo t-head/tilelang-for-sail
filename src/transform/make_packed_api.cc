@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "../op/builtin.h"
+#include "backend/common/target_utils.h"
 #include "common/attr.h"
 #include "merge_if_stmt.h"
 #include "tir/transforms/ir_utils.h"
@@ -143,7 +144,7 @@ private:
     } else if (dtype.is_int() || dtype.is_uint()) {
       info.type_index = TypeIndex::kTVMFFIInt;
       info.expr = Cast(DataType::Int(64), val);
-    } else if (dtype.is_float()) {
+    } else if (dtype.is_float() || dtype.is_bfloat16()) {
       info.type_index = TypeIndex::kTVMFFIFloat;
       info.expr = Cast(DataType::Float(64), val);
     } else if (dtype.is_void()) {
@@ -446,6 +447,30 @@ MakePackedAPI(PrimFunc func,
   std::unordered_map<const VarNode *, PrimExpr> vmap;
   TVMFFIABIBuilder binder(&vmap);
   TVMFFIABIBuilder output_binder(&vmap);
+
+  std::unordered_set<const VarNode *> host_mapped_buffers;
+  if (auto indices = func->GetAttr<Array<Integer>>("tl.host_mapped_params")) {
+    ICHECK(target_device_type == kDLCUDA || TargetIsAscend(target))
+        << "Host-mapped buffers require a CUDA or Ascend target";
+    for (Integer index : indices.value()) {
+      int i = index.IntValue();
+      ICHECK(i >= 0 && i < static_cast<int>(func->params.size()));
+      Var param = func->params[i];
+      ICHECK(func->buffer_map.count(param));
+      host_mapped_buffers.insert(func->buffer_map[param]->data.get());
+    }
+  }
+  if (!host_mapped_buffers.empty()) {
+    // The current context owns the launch stream and the host mappings. Bind
+    // it before processing tensors, including signatures with host buffers
+    // first or with no device-resident tensor at all.
+    binder.Bind(device_id,
+                Call(DataType::Int(32), builtin::tvm_call_packed(),
+                     {StringImm(target_device_type == kDLCUDA
+                                    ? "tl.cuda.current_device"
+                                    : "tl.ascend.current_device")}),
+                name_hint + ".device_id", true);
+  }
 
   // ---------------------------
   // local function definitions
@@ -785,7 +810,8 @@ MakePackedAPI(PrimFunc func,
   }
 
   binder.BindDLTensors(buffer_def, device_type, device_id, name_hint,
-                       used_param_buffers, detector.used_shape_vars);
+                       used_param_buffers, detector.used_shape_vars,
+                       host_mapped_buffers);
   for (const auto &[var, buffer] : buffer_def) {
     // Prefer buffer data var name in diagnostics to avoid exposing low-level
     // handle vars
