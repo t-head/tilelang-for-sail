@@ -159,6 +159,10 @@ class LibraryGenerator:
             ppu_target_inc = os.path.join(ppu_sdk, "targets", "x86_64-linux", "include")
             if os.path.isdir(ppu_target_inc):
                 command += ["-I" + ppu_target_inc]
+                # Newer SDKs move cooperative_groups/cub/thrust into
+                # include/sail/; hgcc ignores this -I on older SDKs where
+                # the directory is absent.
+                command += ["-I" + os.path.join(ppu_target_inc, "sail")]
             # actlize (hard dependency for PPU backend)
             if ACTLIZE_INCLUDE_DIR is None:
                 raise RuntimeError(

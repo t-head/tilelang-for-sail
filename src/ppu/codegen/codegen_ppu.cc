@@ -744,6 +744,14 @@ std::string CodeGenTileLangPPU::Finish() {
 
   if (need_cooperative_groups_) {
     decl_stream << "#include <cooperative_groups.h>\n";
+    // Newer SDKs ship this header under include/sail/ with the namespace
+    // renamed to sail::cooperative_groups; alias it back so both SDK
+    // layouts compile.
+    decl_stream << "#if defined(_SAIL_COOPERATIVE_GROUPS_H_) && "
+                   "!defined(_PTG_COOPERATIVE_GROUPS_H_) && "
+                   "defined(__HGGCCC__)\n";
+    decl_stream << "namespace cooperative_groups = sail::cooperative_groups;\n";
+    decl_stream << "#endif\n";
   }
   if (need_grid_sync_) {
     decl_stream << "#include <tl_templates/ppu/grid_sync.h>\n";
