@@ -67,8 +67,8 @@ TL_DEVICE void tix_ldmatrix_swzl_x4(void const *const smem_ptr,
                  : "r"(smem_int_ptr), "r"(64 - mode * 32), "r"(mode));
   } else {
     asm volatile("ppu.tc02.ldmatrix.swzl.sync.bulk.tensor.m8n8.x4.shared.b16 "
-                 "{%0, %1, %2, %3}, [%4], 1, %5, %6;\n"
-                 : "=r"(value[0]), "=r"(value[2]), "=r"(value[1]),
+                 "{%0, %1, %2, %3}, [%4], %5, 1, %6;\n"
+                 : "=r"(value[0]), "=r"(value[1]), "=r"(value[2]),
                    "=r"(value[3])
                  : "r"(smem_int_ptr), "r"(64 - mode * 32), "r"(mode));
   }
@@ -157,8 +157,8 @@ TL_DEVICE void tix_ldmatrix_swzl_x4_trans(void const *const smem_ptr,
                  : "r"(smem_int_ptr), "r"(64 - mode * 32), "r"(mode));
   } else {
     asm volatile("ppu.tc02.ldmatrix.swzl.sync.bulk.tensor.m8n8.x4.trans.shared."
-                 "b16 {%0, %1, %2, %3}, [%4], 1, %5, %6;\n"
-                 : "=r"(value[0]), "=r"(value[2]), "=r"(value[1]),
+                 "b16 {%0, %1, %2, %3}, [%4], %5, 1, %6;\n"
+                 : "=r"(value[0]), "=r"(value[1]), "=r"(value[2]),
                    "=r"(value[3])
                  : "r"(smem_int_ptr), "r"(64 - mode * 32), "r"(mode));
   }
