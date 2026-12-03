@@ -46,3 +46,18 @@ def test_cache_key_is_disabled_for_profile_callbacks():
 
     for callback_field in ("ref_prog", "supply_prog", "manual_check_prog"):
         assert _cache_key(profile_args=ProfileArgs(**{callback_field: callback})) is None
+
+
+def test_cache_key_includes_captured_input_shapes():
+    import torch
+
+    from tilelang.autotuner import set_autotune_inputs
+
+    def _key_with_inputs(shape):
+        with set_autotune_inputs([torch.empty(*shape, dtype=torch.float16)]):
+            tuner = AutoTuner(_kernel, configs=[{"block_size": 128}]).set_profile_args().set_compile_args()
+            return tuner.generate_cache_key(inspect.signature(_kernel).parameters, {})
+
+    assert _key_with_inputs((128, 128)) is not None
+    assert _key_with_inputs((128, 128)) == _key_with_inputs((128, 128))
+    assert _key_with_inputs((128, 128)) != _key_with_inputs((256, 128))
