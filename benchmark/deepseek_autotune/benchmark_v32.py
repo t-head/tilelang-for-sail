@@ -166,6 +166,29 @@ def sparse_mla_fwd(
     return main
 
 
+def _build_causal_indices(batch, seq_len, seq_len_kv, kv_group, topk, device="cuda"):
+    """Vectorized causal topk indices (replaces the per-token randperm loop).
+
+    Exactly equivalent to the old per-token construction: for query position
+    t, pick min(topk, t) distinct kv positions uniformly from [0, t) in random
+    order and pad the remaining slots with 0 (t=0 yields an all-zero row).
+    One batched argsort over a [seq_len, seq_len_kv] random key matrix with
+    future columns masked to +inf emits a handful of kernels instead of
+    ~11 per token, which keeps acu/ncu profiling of this script tractable.
+    """
+    key = torch.rand(seq_len, seq_len_kv, device=device)
+    # Mask j >= t so row t samples from [0, t); row 0 is fully masked and
+    # zeroed out below, matching randperm(max(1, 0)) == [0] written as 0.
+    future = torch.triu(torch.ones(seq_len, seq_len_kv, dtype=torch.bool, device=device), diagonal=0)
+    key = key.masked_fill(future, float("inf"))
+    perm = torch.argsort(key, dim=1)[:, :topk].to(torch.int32)
+    # Slots beyond the t valid picks must stay at the padding value 0.
+    slot = torch.arange(topk, device=device).view(1, -1)
+    pos = torch.arange(seq_len, device=device).view(-1, 1)
+    perm = torch.where(slot < pos, perm, torch.zeros_like(perm))
+    return perm.unsqueeze(0).unsqueeze(2).expand(batch, seq_len, kv_group, topk).contiguous()
+
+
 def run_profile(batch, seq_len, seq_len_kv, heads, kv_group, topk, dim, tail_dim, block_I, num_stages, threads):
     """Run the kernel once with an explicit config for ncu/acu profiling."""
     import torch
@@ -175,13 +198,7 @@ def run_profile(batch, seq_len, seq_len_kv, heads, kv_group, topk, dim, tail_dim
 
     Q = torch.randn(batch, seq_len, heads, dim_qk, dtype=dtype, device="cuda")
     KV = torch.randn(batch, seq_len_kv, kv_group, dim_qk, dtype=dtype, device="cuda")
-    Indices = torch.full((batch, seq_len, kv_group, topk), 0, dtype=torch.int32, device="cuda")
-    for b in range(batch):
-        for t in range(seq_len):
-            for h in range(kv_group):
-                valid = max(1, t)
-                idx = torch.randperm(valid, device="cuda")[: min(topk, valid)]
-                Indices[b, t, h, : len(idx)] = idx
+    Indices = _build_causal_indices(batch, seq_len, seq_len_kv, kv_group, topk)
     inject_pass_configs_from_env(sparse_mla_fwd)
     with set_autotune_inputs(Q, KV, Indices):
         kernel = sparse_mla_fwd(
@@ -209,13 +226,11 @@ def run_profile_ref(batch, seq_len, seq_len_kv, heads, kv_group, topk, dim, tail
 
     Q = torch.randn(batch, seq_len, heads, dim_qk, dtype=dtype, device="cuda")
     KV = torch.randn(batch, seq_len_kv, kv_group, dim_qk, dtype=dtype, device="cuda")
-    Indices_ref = torch.full((batch, seq_len, kv_group, topk), -1, dtype=torch.int32, device="cuda")
-    for b in range(batch):
-        for t in range(seq_len):
-            for h in range(kv_group):
-                valid = max(1, t)
-                idx = torch.randperm(valid, device="cuda")[: min(topk, valid)]
-                Indices_ref[b, t, h, : len(idx)] = idx
+    Indices = _build_causal_indices(batch, seq_len, seq_len_kv, kv_group, topk)
+    # flash_mla_sparse_fwd uses -1 as its documented invalid-padding marker.
+    slot = torch.arange(topk, device="cuda").view(1, 1, 1, -1)
+    pos = torch.arange(seq_len, device="cuda").view(1, -1, 1, 1)
+    Indices_ref = torch.where(slot < pos, Indices, torch.full_like(Indices, -1))
 
     for bi in range(batch):
         flash_mla_sparse_fwd(Q[bi], KV[bi], Indices_ref[bi], sm_scale, dim)
@@ -235,15 +250,10 @@ def main(batch=1, seq_len=4096, seq_len_kv=4096, heads=128, kv_group=1, topk=204
     #   Indices_ref -> for flash_mla_sparse_fwd: padding = -1 (its documented invalid marker)
     # Real selections are identical, only the padding value differs, so the
     # per-query workload (topk gather) is the same for a fair latency comparison.
-    Indices = torch.full((batch, seq_len, kv_group, topk), 0, dtype=torch.int32, device="cuda")
-    Indices_ref = torch.full((batch, seq_len, kv_group, topk), -1, dtype=torch.int32, device="cuda")
-    for b in range(batch):
-        for t in range(seq_len):
-            for h in range(kv_group):
-                valid = max(1, t)
-                idx = torch.randperm(valid, device="cuda")[: min(topk, valid)]
-                Indices[b, t, h, : len(idx)] = idx
-                Indices_ref[b, t, h, : len(idx)] = idx
+    Indices = _build_causal_indices(batch, seq_len, seq_len_kv, kv_group, topk)
+    slot = torch.arange(topk, device="cuda").view(1, 1, 1, -1)
+    pos = torch.arange(seq_len, device="cuda").view(1, -1, 1, 1)
+    Indices_ref = torch.where(slot < pos, Indices, torch.full_like(Indices, -1))
     with set_autotune_inputs(Q, KV, Indices):
         best_result = sparse_mla_fwd(heads, dim, tail_dim, topk, kv_group, is_causal=True)
 
