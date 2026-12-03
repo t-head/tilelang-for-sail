@@ -478,7 +478,8 @@ static Map<String, runtime::FunctionInfo> ExtractFuncInfo(const IRModule &mod) {
 // Packed f32x2 math needs the ppu0015 TIX .f32x2 instructions; a target
 // without an explicit arch keeps the scalar lowering.
 static bool TargetSupportsF32x2PackedMath(const Target &target) {
-  return target->GetAttr<ffi::String>("arch").has_value() && tl::GetPPUArchInt(target) >= 15;
+  return target->GetAttr<ffi::String>("arch").has_value() &&
+         tl::GetPPUArchInt(target) >= 15;
 }
 
 Module BuildTileLangPPU(IRModule mod, Target target) {
