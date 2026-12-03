@@ -405,6 +405,7 @@ def run_cycle_on_device(
     framework: str = "tilelang",
     kernel_filters=None,
     exclude_kernel_filters=None,
+    profiler_kernel_name=None,
 ):
     """Run a Python script under ncu/acu and return ``(cycle, tc)``.
 
@@ -416,6 +417,15 @@ def run_cycle_on_device(
         framework: Passed to :func:`read_cycle_from_nculog` for kernel filtering.
         kernel_filters: Optional substrings of kernel names to include.
         exclude_kernel_filters: Optional substrings of kernel names to exclude.
+        profiler_kernel_name: Exact device kernel name to restrict profiling
+            to (profiler-side ``-k`` filter).  Without it the profiler replays
+            *every* kernel launched by the script, including tens of thousands
+            of input-construction kernels (randperm/sort/elementwise), which
+            can turn a seconds-long collection into hours.  Beware of the
+            multi-T.Kernel naming rule: the first T.Kernel in source order
+            owns ``<prim_func>_kernel`` and later ones get ``_1``/``_2``
+            suffixes (e.g. dsa_bwd's compute kernel is ``main_kernel_1``
+            because a zero-init kernel precedes it).
 
     Returns:
         ``(cycle, tc)`` – total cycles and cycle-weighted tensor-core efficiency.
@@ -426,7 +436,15 @@ def run_cycle_on_device(
     metrics = get_metrics_string(dev)
     args_str = " ".join(str(a) for a in script_args)
 
-    cmd = f'{profiler} --clock-control none --metrics="{metrics}" --page=details python {script_path} {args_str} 2>&1 | tee -a {log_file}'
+    kernel_flag = ""
+    if profiler_kernel_name:
+        if dev == "gpu":
+            # ncu -k does regex matching; anchor for an exact-name match.
+            kernel_flag = f" -k regex:^{profiler_kernel_name}$"
+        else:
+            kernel_flag = f" -k {profiler_kernel_name}"
+
+    cmd = f'{profiler} --clock-control none{kernel_flag} --metrics="{metrics}" --page=details python {script_path} {args_str} 2>&1 | tee -a {log_file}'
     run_cmd(cmd)
 
     cycle, tc = read_cycle_from_nculog(
