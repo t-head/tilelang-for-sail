@@ -139,7 +139,7 @@ int GetTileLangCPAsyncTransferBytes(const CallNode *op) {
   return static_cast<int>(total_bytes);
 }
 
-bool CanEmitPackedX2Math(DataType t) {
+bool CanEmitPackedX2Math(DataType t, bool enable_f32x2) {
   int lanes = t.lanes();
   if (lanes < 2 || lanes % 2 != 0) {
     return false;
@@ -149,7 +149,10 @@ bool CanEmitPackedX2Math(DataType t) {
     return true;
   }
 
-  return false;
+  // Packed f32x2 math relies on the TIX .f32x2 instructions of ppu0015;
+  // it is only enabled there (see the requires_ppu_compute_version_ge(1, 5)
+  // f32x2 tests), other archs keep the scalar lowering.
+  return enable_f32x2 && t.is_float() && t.bits() == 32;
 }
 
 } // namespace
@@ -1150,7 +1153,7 @@ void CodeGenTileLangPPU::PrintVecBinaryOp(const std::string &op, DataType t,
   if (lanes >= 2 && lanes % 2 == 0) {
     bool is_bf16x2 = t.is_bfloat16();
     bool is_fp16x2 = t.is_float16();
-    if (CanEmitPackedX2Math(t)) {
+    if (CanEmitPackedX2Math(t, enable_f32x2_packed_math_)) {
       std::string tl_func;
       bool use_fma = false;
       PrimExpr fma_a, fma_b, fma_c;
@@ -3358,7 +3361,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
       this->PrintType(dtype, stream);
       stream << ' ' << sret << ";\n";
       int ssa_scope = BeginScope();
-      if ((is_bf16x2 || is_fp16x2) && CanEmitPackedX2Math(dtype)) {
+      if ((is_bf16x2 || is_fp16x2) && CanEmitPackedX2Math(dtype, false)) {
         // Each 32-bit field of the carrier packs a pair of elements; apply
         // tl::clamp2 on each field directly (<= 8 lanes) or on each half of
         // the 64-bit fields (12/16 lanes), same mapping as the binary

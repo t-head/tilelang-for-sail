@@ -2,6 +2,7 @@
 // directly.
 #include "codegen_ppu.h"
 #include "config.h"
+#include "ppu/target_utils.h"
 #include "runtime/pack_args.h"
 #include "runtime/thread_storage_scope.h"
 #include "support/bytes_io.h"
@@ -474,11 +475,18 @@ static Map<String, runtime::FunctionInfo> ExtractFuncInfo(const IRModule &mod) {
 // ---------------------------------------------------------------------------
 // BuildTileLangPPU — compile + create PPU module
 // ---------------------------------------------------------------------------
+// Packed f32x2 math needs the ppu0015 TIX .f32x2 instructions; a target
+// without an explicit arch keeps the scalar lowering.
+static bool TargetSupportsF32x2PackedMath(const Target &target) {
+  return target->GetAttr<ffi::String>("arch").has_value() && tl::GetPPUArchInt(target) >= 15;
+}
+
 Module BuildTileLangPPU(IRModule mod, Target target) {
   bool output_ssa = false;
   CodeGenTileLangPPU cg;
   cg.Init(output_ssa);
   cg.SetEmitLineDirectives(tl::tl_config::EmitLineDirectivesEnabled());
+  cg.SetEnableF32x2PackedMath(TargetSupportsF32x2PackedMath(target));
 
   ValidateUniqueDeviceGlobalSymbols(mod);
   if (const auto f = Function::GetGlobal("tilelang_callback_ppu_validate")) {
@@ -526,6 +534,7 @@ Module BuildTileLangPPUWithoutCompile(IRModule mod, Target target) {
   CodeGenTileLangPPU cg;
   cg.Init(output_ssa);
   cg.SetEmitLineDirectives(tl::tl_config::EmitLineDirectivesEnabled());
+  cg.SetEnableF32x2PackedMath(TargetSupportsF32x2PackedMath(target));
 
   ValidateUniqueDeviceGlobalSymbols(mod);
   if (const auto f = Function::GetGlobal("tilelang_callback_ppu_validate")) {

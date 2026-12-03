@@ -73,6 +73,10 @@ public:
   void AddFunction(const GlobalVar &gvar, const PrimFunc &f);
   void PrintFunctionSignature(const ffi::String &function_name,
                               const PrimFunc &func, std::ostream &os);
+  // Packed f32x2 math is only emitted for ppu0015+ targets.
+  void SetEnableF32x2PackedMath(bool enable) {
+    enable_f32x2_packed_math_ = enable;
+  }
 
 protected:
   void ReserveKeywordsAsUnique_();
@@ -107,6 +111,8 @@ private:
 
   // whether enable fp16
   bool enable_fp16_{false};
+  // whether lower float32x2 math to packed tl::add2/mul2/fma2 (ppu0015+)
+  bool enable_f32x2_packed_math_{false};
   // whether enable bf16
   bool enable_bf16_{false};
   // whether enable fp8
