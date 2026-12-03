@@ -59,6 +59,9 @@ _TIER = os.environ.get("BENCHMARK_CONFIG", "DAILY").upper()
 PROFILE_CYCLES = os.environ.get("TILELANG_PROFILE_CYCLES", "1") == "1"
 # Skip reference benchmarks (both latency do_bench and ncu/acu cycle profiling).
 SKIP_REF = os.environ.get("TILELANG_SKIP_REF", "1") == "1"
+# Write the resolved value back so utils.bench_ref() (which reads the env var
+# independently, default "0") honors the same default as this entry point.
+os.environ["TILELANG_SKIP_REF"] = "1" if SKIP_REF else "0"
 # Device for cycle profiling: auto-detected if None.
 PROFILE_DEV = os.environ.get("TILELANG_PROFILE_DEV", None)
 
