@@ -137,7 +137,8 @@ TL_DEVICE T1 AtomicAddScalarRet(T1 *address, T2 val, int memory_order) {
       return static_cast<T1>(UnpackBits16<__ppu_bfloat16>(ret_bits));
     }
   } else {
-    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(*address);
+    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(
+        *reinterpret_cast<NT1 *>(address));
     return static_cast<T1>(
         aref.fetch_add(hggc_cast<NT1>(val), hggc::memory_order(memory_order)));
   }
@@ -212,7 +213,8 @@ TL_DEVICE void AtomicMax(T1 *ref, T2 val,
       }
     }
   } else {
-    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(*address);
+    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(
+        *reinterpret_cast<NT1 *>(address));
     aref.fetch_max(hggc_cast<NT1>(val), hggc::memory_order(memory_order));
   }
 }
@@ -240,7 +242,8 @@ TL_DEVICE T1 AtomicMaxRet(T1 *ref, T2 val,
     }
     return static_cast<T1>(*reinterpret_cast<T1 *>(&old_val_ushort));
   } else {
-    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(*address);
+    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(
+        *reinterpret_cast<NT1 *>(address));
     return static_cast<T1>(
         aref.fetch_max(hggc_cast<NT1>(val), hggc::memory_order(memory_order)));
   }
@@ -270,7 +273,8 @@ TL_DEVICE void AtomicMin(T1 *ref, T2 val,
       }
     }
   } else {
-    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(*address);
+    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(
+        *reinterpret_cast<NT1 *>(address));
     aref.fetch_min(hggc_cast<NT1>(val), hggc::memory_order(memory_order));
   }
 }
@@ -298,7 +302,8 @@ TL_DEVICE T1 AtomicMinRet(T1 *ref, T2 val,
     }
     return static_cast<T1>(*reinterpret_cast<T1 *>(&old_val_ushort));
   } else {
-    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(*address);
+    hggc::atomic_ref<NT1, hggc::thread_scope_device> aref(
+        *reinterpret_cast<NT1 *>(address));
     return static_cast<T1>(
         aref.fetch_min(hggc_cast<NT1>(val), hggc::memory_order(memory_order)));
   }
