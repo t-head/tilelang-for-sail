@@ -61,3 +61,40 @@ def test_cache_key_includes_captured_input_shapes():
     assert _key_with_inputs((128, 128)) is not None
     assert _key_with_inputs((128, 128)) == _key_with_inputs((128, 128))
     assert _key_with_inputs((128, 128)) != _key_with_inputs((256, 128))
+
+
+def test_cache_key_ignores_captured_inputs_for_do_not_specialize():
+    import torch
+
+    from tilelang.autotuner import set_autotune_inputs
+
+    def _key_with_inputs(shape):
+        with set_autotune_inputs([torch.empty(*shape, dtype=torch.float16)]):
+            tuner = AutoTuner(_kernel, configs=[{"block_size": 128}]).set_profile_args().set_compile_args()
+            tuner.set_kernel_parameters(
+                ((), ()),
+                inspect.signature(_kernel).parameters,
+                do_not_specialize=("N", "K"),
+            )
+            return tuner.generate_cache_key(inspect.signature(_kernel).parameters, {})
+
+    key = _key_with_inputs((128, 128))
+    assert key is not None
+    assert key == _key_with_inputs((256, 128))
+
+
+def test_custom_supply_prog_disables_cache_after_captured_inputs():
+    import torch
+
+    from tilelang.autotuner import set_autotune_inputs
+
+    tuner = AutoTuner(_kernel, configs=[{"block_size": 128}])
+    with set_autotune_inputs([torch.empty(128, 128, dtype=torch.float16)]):
+        tuner.set_profile_args().set_compile_args()
+    assert tuner.generate_cache_key(inspect.signature(_kernel).parameters, {}) is not None
+
+    def supply_prog(device):
+        return []
+
+    tuner.set_profile_args(supply_prog=supply_prog)
+    assert tuner.generate_cache_key(inspect.signature(_kernel).parameters, {}) is None
