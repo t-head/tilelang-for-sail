@@ -1755,49 +1755,49 @@
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_codegen[bfloat16-__tl_cvt_f32x1_to_bf16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_codegen[float16-__tl_cvt_f32x1_to_f16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_packed_codegen[bfloat16-__tl_cvt_f32x2_to_bf16x2_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_packed_codegen[float16-__tl_cvt_f32x2_to_f16x2_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_per_element_rbits_codegen[bfloat16-__tl_cvt_f32x1_to_bf16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_per_element_rbits_codegen[float16-__tl_cvt_f32x1_to_f16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_rejects_sat_false[bfloat16]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_rejects_sat_false[float16]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build; PPU mirror lives in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py."
   },
   {
     "file_path": "testing/python/language/test_tilelang_language_atomic.py",
