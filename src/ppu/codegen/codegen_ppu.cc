@@ -155,6 +155,19 @@ bool CanEmitPackedX2Math(DataType t, bool enable_f32x2) {
   return enable_f32x2 && t.is_float() && t.bits() == 32;
 }
 
+// One-shot per-process warning that rs on PPU is a software simulation, not a
+// hardware instruction; called only from the rs cast emission paths.
+void WarnStochasticRoundingIsSoftwareSimulation() {
+  static const bool warned = [] {
+    LOG(WARNING)
+        << "PPU stochastic rounding (round=\"rs\") is a software simulation, "
+           "not a hardware rs instruction; the helpers can be replaced once "
+           "hardware rs becomes available.";
+    return true;
+  }();
+  (void)warned;
+}
+
 } // namespace
 
 // PPU: renamed from Math (cloned from  codegen) to avoid confusing
@@ -770,6 +783,7 @@ std::string CodeGenTileLangPPU::Finish() {
   decl_stream << "#include <tl_templates/ppu/ldsm.h>\n";
   decl_stream << "#include <tl_templates/ppu/threadblock_swizzle.h>\n";
   decl_stream << "#include <tl_templates/ppu/debug.h>\n";
+  decl_stream << "#include <tl_templates/ppu/cast_stochastic_rounding.h>\n";
   decl_stream << "#ifdef ENABLE_BF16\n";
   decl_stream << "#include <tl_templates/ppu/hggc_bf16_fallbacks.h>\n";
   decl_stream << "#endif\n";
@@ -1647,6 +1661,20 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
     return Downcast<StringImm>((*it).second)->value;
   };
   std::string cast_round = get_str_anno("round");
+  auto get_bool_anno = [&](const char *key, bool dflt) -> bool {
+    auto it = op->annotations.find(key);
+    if (it == op->annotations.end())
+      return dflt;
+    return Downcast<IntImm>((*it).second)->value != 0;
+  };
+  auto get_expr_anno = [&](const char *key) -> Optional<PrimExpr> {
+    auto it = op->annotations.find(key);
+    if (it == op->annotations.end())
+      return std::nullopt;
+    return Downcast<PrimExpr>((*it).second);
+  };
+  bool cast_sat = get_bool_anno("sat", true);
+  Optional<PrimExpr> cast_rbits = get_expr_anno("rbits");
 
   // Scalar fp8 <-> half via the __tl_cvt helpers; the default cast detours
   // through fp32.
@@ -1751,6 +1779,32 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
 
   // Handle conversion from float32 to float16
   if (from_ty.is_float() && from_ty.bits() == 32 && target_ty.is_float16()) {
+    // Stochastic rounding: PPU has no cvt.rs instruction, the
+    // tl::__tl_cvt_f32x*_to_f16x*_rs_sat helpers reproduce it in software.
+    if (cast_round == "rs" && cast_rbits.defined()) {
+      WarnStochasticRoundingIsSoftwareSimulation();
+      ICHECK(cast_sat)
+          << "sat=false is not supported for stochastic rounding f32 -> fp16";
+      std::string extra_args = ", " + PrintExpr(cast_rbits.value());
+      if (lanes == 1) {
+        PrintIndent();
+        stream << "*reinterpret_cast<unsigned short*>(&" << sret
+               << ") = tl::__tl_cvt_f32x1_to_f16x1_rs_sat(" << src << extra_args
+               << ");\n";
+        os << sret;
+        return;
+      }
+      if (lanes == 2 || lanes == 4 || lanes == 8) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x2_to_f16x2_rs_sat", "float2",
+                            "half2", extra_args);
+        return;
+      }
+    }
+    if (!cast_round.empty()) {
+      LOG(FATAL) << "Unsupported rounding mode '" << cast_round
+                 << "' for f32 -> FP16 cast on PPU. Only 'rs' stochastic "
+                    "rounding with an rbits operand is supported.";
+    }
     // Use __float22half2_rn for vectorized conversion (float2 -> half2)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
       PrintVectorizedCast("__float22half2_rn", "float2", "half2");
@@ -1770,6 +1824,31 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
 
   // Handle conversion from float32 to bfloat16
   if (from_ty.is_float() && from_ty.bits() == 32 && target_ty.is_bfloat16()) {
+    // Stochastic rounding, same software contract as the float16 path.
+    if (cast_round == "rs" && cast_rbits.defined()) {
+      WarnStochasticRoundingIsSoftwareSimulation();
+      ICHECK(cast_sat)
+          << "sat=false is not supported for stochastic rounding f32 -> bf16";
+      std::string extra_args = ", " + PrintExpr(cast_rbits.value());
+      if (lanes == 1) {
+        PrintIndent();
+        stream << "*reinterpret_cast<unsigned short*>(&" << sret
+               << ") = tl::__tl_cvt_f32x1_to_bf16x1_rs_sat(" << src
+               << extra_args << ");\n";
+        os << sret;
+        return;
+      }
+      if (lanes == 2 || lanes == 4 || lanes == 8) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x2_to_bf16x2_rs_sat", "float2",
+                            "__ppu_bfloat162", extra_args, false, true);
+        return;
+      }
+    }
+    if (!cast_round.empty()) {
+      LOG(FATAL) << "Unsupported rounding mode '" << cast_round
+                 << "' for f32 -> BF16 cast on PPU. Only 'rs' stochastic "
+                    "rounding with an rbits operand is supported.";
+    }
     // Use __float22bfloat162_rn for vectorized conversion (float2 -> bfloat162)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
       PrintVectorizedCast("__float22bfloat162_rn", "float2", "__ppu_bfloat162",
@@ -1784,6 +1863,36 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
     bool target_type_is_e4m3 =
         target_ty.is_float8_e4m3() || target_ty.is_float8_e4m3fn();
     std::string type_suffix = target_type_is_e4m3 ? "__HG_E4M3" : "__HG_E5M2";
+    std::string rs_tag = target_type_is_e4m3 ? "e4m3" : "e5m2";
+
+    // Stochastic rounding: PPU has no cvt.rs instruction, the
+    // tl::__tl_cvt_f32x*_rs_sat helpers reproduce cvt.rs.satfinite.*x4.f32 in
+    // software.
+    if (cast_round == "rs" && cast_rbits.defined()) {
+      WarnStochasticRoundingIsSoftwareSimulation();
+      ICHECK(cast_sat)
+          << "sat=false is not supported for stochastic rounding f32 -> fp8";
+      std::string extra_args = ", " + PrintExpr(cast_rbits.value());
+      if (lanes == 1) {
+        PrintIndent();
+        stream << "*reinterpret_cast<unsigned char*>(&" << sret
+               << ") = tl::__tl_cvt_f32x1_to_" << rs_tag << "x1_rs_sat(" << src
+               << extra_args << ");\n";
+        os << sret;
+        return;
+      }
+      if (lanes == 2) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x2_to_" + rs_tag + "x2_rs_sat",
+                            "float2", "__hg_fp8x2_storage_t", extra_args);
+        return;
+      }
+      if (lanes == 4 || lanes == 8) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x4_to_" + rs_tag + "x4_rs_sat",
+                            "float4", "__hg_fp8x4_storage_t", extra_args, false,
+                            false, 4);
+        return;
+      }
+    }
 
     if (!cast_round.empty()) {
       LOG(FATAL) << "Unsupported rounding mode '" << cast_round
@@ -1804,6 +1913,10 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
     bool target_type_is_e4m3 =
         target_ty.is_float8_e4m3() || target_ty.is_float8_e4m3fn();
     std::string type_suffix = target_type_is_e4m3 ? "__HG_E4M3" : "__HG_E5M2";
+    if (!cast_round.empty()) {
+      LOG(FATAL) << "Unsupported rounding mode '" << cast_round
+                 << "' for float16 -> FP8 cast on PPU.";
+    }
     // Use __tl_cvt_half2_to_fp8x2 for vectorized conversion (half2 -> fp8x2)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
       PrintVectorizedCast("__tl_cvt_half2_to_fp8x2", "half2",
@@ -1818,6 +1931,10 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
     bool target_type_is_e4m3 =
         target_ty.is_float8_e4m3() || target_ty.is_float8_e4m3fn();
     std::string type_suffix = target_type_is_e4m3 ? "__HG_E4M3" : "__HG_E5M2";
+    if (!cast_round.empty()) {
+      LOG(FATAL) << "Unsupported rounding mode '" << cast_round
+                 << "' for bfloat16 -> FP8 cast on PPU.";
+    }
     // Use __tl_cvt_bfloat162_to_fp8x2 for vectorized conversion (bfloat162 ->
     // fp8x2)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
@@ -1930,6 +2047,33 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
   // Handle conversion from float32 to float4 (E2M1)
   if (from_ty.is_float() && from_ty.bits() == 32 &&
       target_ty.is_float4_e2m1fn()) {
+    // Stochastic rounding: tl::__tl_cvt_f32x*_to_e2m1x*_rs_sat reproduce
+    // cvt.rs.satfinite.e2m1x4.f32 in software.
+    if (cast_round == "rs" && cast_rbits.defined()) {
+      WarnStochasticRoundingIsSoftwareSimulation();
+      ICHECK(cast_sat)
+          << "sat=false is not supported for stochastic rounding f32 -> fp4";
+      std::string extra_args = ", " + PrintExpr(cast_rbits.value());
+      if (lanes == 1) {
+        PrintIndent();
+        stream << "*reinterpret_cast<unsigned char*>(&" << sret
+               << ") = tl::__tl_cvt_f32x1_to_e2m1x1_rs_sat(" << src
+               << extra_args << ");\n";
+        os << sret;
+        return;
+      }
+      if (lanes == 2) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x2_to_e2m1x2_rs_sat", "float2",
+                            "unsigned char", extra_args);
+        return;
+      }
+      if (lanes == 4 || lanes == 8) {
+        PrintVectorizedCast("tl::__tl_cvt_f32x4_to_e2m1x4_rs_sat", "float4",
+                            "unsigned short", extra_args, false, false, 4);
+        return;
+      }
+    }
+
     if (!cast_round.empty()) {
       LOG(FATAL) << "Unsupported rounding mode '" << cast_round
                  << "' for f32 -> FP4 cast on PPU.";
@@ -2026,11 +2170,12 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
   }
 
   // Reaching here with a non-empty `round` means this dtype pair has no
-  // TIX `cvt.<round>` lowering; fail loudly instead of silently dropping it.
+  // rounding lowering on PPU; fail loudly instead of silently dropping it.
   if (!cast_round.empty()) {
     LOG(FATAL) << "round '" << cast_round << "' is not supported for cast from "
                << from_ty << " to " << target_ty
-               << " (only f32 -> fp8/fp4 supported)";
+               << " (only round='rs' from float32 to "
+                  "float16/bfloat16/float8/float4 is supported on PPU)";
   }
 
   // Fallback: elementwise cast.
