@@ -30,8 +30,7 @@ def test_cuda_common_h_defines_bfloat16_hexp_overload():
     assert pattern.search(source), "common.h must define hexp(bfloat16_t) for bf16 T.exp codegen"
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(8, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 def test_bfloat16_rsqrt_compiles_and_runs():
     n = 32
 
@@ -44,7 +43,7 @@ def test_bfloat16_rsqrt_compiles_and_runs():
             for i in T.Parallel(n):
                 B[i] = values[i]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     inputs = torch.full((n,), 4.0, dtype=torch.bfloat16, device="cuda")
     actual = kernel(inputs)
 
@@ -72,8 +71,7 @@ def test_cuda_math_h_bfloat16_fast_exp_does_not_self_recurse():
     assert "float(" in body, "bf16 fast_exp must route through float to avoid self-recursion"
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(8, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 def test_bfloat16_exp_compiles_and_runs():
     n = 32
 
@@ -86,7 +84,7 @@ def test_bfloat16_exp_compiles_and_runs():
             for i in T.Parallel(n):
                 B[i] = values[i]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     inputs = torch.full((n,), 1.0, dtype=torch.bfloat16, device="cuda")
     actual = kernel(inputs)
 

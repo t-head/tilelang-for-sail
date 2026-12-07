@@ -39,9 +39,9 @@ def test_retrieve_stride_preserves_scalar_rank():
     assert retrieve_stride(scalar) == []
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_strided_stg32_uses_declared_stride():
-    kernel = tilelang.compile(_make_store_kernel(), target="cuda")
+    kernel = tilelang.compile(_make_store_kernel(), target="auto")
     physical = torch.zeros(M * PITCH, dtype=torch.int32, device="cuda")
     view = physical.as_strided((M, N), (PITCH, 1))
 
@@ -54,12 +54,12 @@ def test_strided_stg32_uses_declared_stride():
     assert "dst[(row * 3)]" not in source
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_strided_ldg32_uses_declared_stride():
     physical = torch.arange(M * PITCH, dtype=torch.int32, device="cuda")
     view = physical.as_strided((M, N), (PITCH, 1))
     out = torch.empty(M, dtype=torch.int32, device="cuda")
-    kernel = tilelang.compile(_make_load_kernel(), target="cuda")
+    kernel = tilelang.compile(_make_load_kernel(), target="auto")
 
     kernel(view, out)
 

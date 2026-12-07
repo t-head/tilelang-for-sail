@@ -6,6 +6,10 @@ import tilelang
 import tilelang.language as T
 from tilelang.backend.device_codegen import DeviceCodegen
 from tilelang.backend.pass_pipeline.pipeline import PassPipeline
+
+# The scoped atomic API lives in the common language module; the T facade
+# re-exports the CUDA dialect, whose atomic_add has no ``scope`` parameter.
+from tilelang.language.atomic import atomic_add, atomic_load, atomic_store
 from tvm import IRModule, tirx
 from tvm.error import InternalError
 from tvm.ir import Op
@@ -17,10 +21,10 @@ _SCOPED_OPERATIONS = [(op, scope) for op in ("add", "add_ret", "load", "store") 
 
 def _atomic_call(operation, buffer, index=0, scope="device"):
     if operation == "load":
-        return T.atomic_load(buffer[index], memory_order="acquire", scope=scope)
+        return atomic_load(buffer[index], memory_order="acquire", scope=scope)
     if operation == "store":
-        return T.atomic_store(buffer[index], 1, memory_order="release", scope=scope)
-    return T.atomic_add(buffer[index], 1, memory_order="release", scope=scope, return_prev=operation == "add_ret")
+        return atomic_store(buffer[index], 1, memory_order="release", scope=scope)
+    return atomic_add(buffer[index], 1, memory_order="release", scope=scope, return_prev=operation == "add_ret")
 
 
 def _module(buffer, body):
@@ -115,7 +119,7 @@ def test_native_codegen_device_scope(operation, explicit, backend):
 @pytest.mark.parametrize("return_prev", [False, True])
 def test_native_codegen_legacy_atomic_add_without_order(return_prev):
     buffer = tirx.decl_buffer((4,), "int32", name="data")
-    call = T.atomic_add(buffer[0], 1, return_prev=return_prev)
+    call = atomic_add(buffer[0], 1, return_prev=return_prev)
     assert len(call.args) == 2
     source = _native_codegen("ppu", buffer, call).inspect_source()
     assert ("AtomicAddRet(" if return_prev else "AtomicAdd(") in source
@@ -161,7 +165,7 @@ def test_raw_atomic_arity_validation(operation, case, entry):
 @pytest.mark.parametrize("operation", ["add", "add_ret", "load", "store"])
 def test_device_scope_preserves_unknown_order_error(operation):
     buffer = tirx.decl_buffer((4,), "int32")
-    atomic = getattr(T, f"atomic_{'add' if operation == 'add_ret' else operation}")
+    atomic = {"add": atomic_add, "add_ret": atomic_add, "load": atomic_load, "store": atomic_store}[operation]
     args = [buffer[0]] if operation == "load" else [buffer[0], 1]
     # Upstream validates load/store orders, but atomic_add still indexes the raw order map.
     error, match = (KeyError, None) if operation in ("add", "add_ret") else (ValueError, f"^atomic_{operation} does not support")
@@ -199,7 +203,7 @@ def test_vectorization_preserves_atomic_scope(operation, scope):
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int64", "uint64", "float32", "float64"])
 def test_scoped_atomic_add_defaults_and_return_value(return_prev, scope, dtype):
     buffer = tirx.decl_buffer((4,), dtype)
-    call = T.atomic_add(buffer[0], 1, scope=scope, return_prev=return_prev)
+    call = atomic_add(buffer[0], 1, scope=scope, return_prev=return_prev)
     assert call.op.name == ("tl.atomic_add_ret_elem_op" if return_prev else "tl.atomic_add_elem_op")
     assert str(call.dtype) == (dtype if return_prev else "handle")
     assert int(call.args[2]) == 0
@@ -212,25 +216,27 @@ def test_scoped_atomic_add_defaults_and_return_value(return_prev, scope, dtype):
 def test_scoped_atomic_add_rejects_unsupported_arguments(scope):
     buffer = tirx.decl_buffer((4,), "int32")
     with pytest.raises(NotImplementedError, match="only for scalar"):
-        T.atomic_add(buffer, 1, scope=scope)
-    with pytest.raises(NotImplementedError, match="use_tma"):
-        T.atomic_add(buffer[0], 1, scope=scope, use_tma=True)
+        atomic_add(buffer, 1, scope=scope)
+    # use_tma is a CUDA-dialect keyword (tilelang.cuda.language.atomic_add);
+    # the common scoped API rejects it at argument binding.
+    with pytest.raises(TypeError, match="use_tma"):
+        atomic_add(buffer[0], 1, scope=scope, use_tma=True)
     with pytest.raises(ValueError, match="memory_order"):
-        T.atomic_add(buffer[0], 1, scope=scope, memory_order="invalid")
+        atomic_add(buffer[0], 1, scope=scope, memory_order="invalid")
 
 
 @pytest.mark.parametrize("dtype", ["int8", "int16", "float16", "bfloat16", "bool"])
 def test_block_atomic_add_rejects_subword_types(dtype):
     buffer = tirx.decl_buffer((4,), dtype)
     with pytest.raises(TypeError, match="32/64-bit"):
-        T.atomic_add(buffer[0], 1, scope="block")
+        atomic_add(buffer[0], 1, scope="block")
 
 
 @pytest.mark.parametrize("scope", ["block", "system"])
 def test_scoped_atomic_add_return_value_vectorization(scope):
     buffer = tirx.decl_buffer((4,), "int32")
     index = tirx.Var("i", "int32")
-    call = T.atomic_add(buffer[index], 1, memory_order="acq_rel", scope=scope, return_prev=True)
+    call = atomic_add(buffer[index], 1, memory_order="acq_rel", scope=scope, return_prev=True)
     loop = tirx.For(index, 0, 4, tirx.ForKind.VECTORIZED, tirx.Evaluate(call))
     mod = tilelang.transform.VectorizeLoop()(_module(buffer, loop))
     loops, calls = [], []
@@ -280,7 +286,7 @@ def test_scoped_atomic_operation_orders(scope, operation, memory_order):
         "store": {"relaxed", "release", "seq_cst"},
     }
     buffer = tirx.decl_buffer((1,), "int32")
-    atomic = getattr(T, f"atomic_{'add' if operation == 'add_ret' else operation}")
+    atomic = {"add": atomic_add, "add_ret": atomic_add, "load": atomic_load, "store": atomic_store}[operation]
     args = [buffer[0]] if operation == "load" else [buffer[0], 1]
     kwargs = {"return_prev": operation == "add_ret"} if operation in ("add", "add_ret") else {}
     if memory_order in valid_orders[operation]:

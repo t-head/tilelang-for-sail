@@ -35,7 +35,7 @@ def _roundtrip_kernel(fwd):
     return main
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     "fwd",
     [
@@ -47,10 +47,10 @@ def _roundtrip_kernel(fwd):
 def test_noninjective_shared_layout_rejected(fwd):
     """Every many-to-one map must be a clean ValueError, not an ICE or alias."""
     with pytest.raises(ValueError, match=REJECT_MATCH):
-        tilelang.compile(_roundtrip_kernel(fwd), out_idx=[1], target="cuda")
+        tilelang.compile(_roundtrip_kernel(fwd), out_idx=[1], target="auto")
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     "fwd",
     [
@@ -62,7 +62,7 @@ def test_noninjective_shared_layout_rejected(fwd):
 )
 def test_injective_shared_layout_still_compiles_and_runs(fwd):
     """Injective maps (including codomain-growing ones) must keep working."""
-    kernel = tilelang.compile(_roundtrip_kernel(fwd), out_idx=[1], target="cuda")
+    kernel = tilelang.compile(_roundtrip_kernel(fwd), out_idx=[1], target="auto")
     A = torch.arange(N, dtype=torch.int32, device="cuda")
     torch.testing.assert_close(kernel(A), A)
 

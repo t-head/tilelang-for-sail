@@ -122,7 +122,7 @@ BITWISE_REDUCE_OPS = [
 ]
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(("name", "func"), BITWISE_REDUCE_OPS, ids=[name for name, _ in BITWISE_REDUCE_OPS])
 @pytest.mark.parametrize("clear", [True, False], ids=["clear", "no-clear"])
 def test_bitwise_reduce_ops(bitwise_reduce_input, name, func, clear):

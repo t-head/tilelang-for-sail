@@ -11,20 +11,17 @@ import sparse_mla_fwd_pipelined
 import sparse_mla_bwd
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq")
 def test_example_topk_selector():
     topk_selector.test_topk_selector()
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq", ppu=(1, 5))
 def test_example_fp8_lighting_indexer():
     fp8_lighting_indexer.test_fp8_lighting_indexer(S=512, SKV=1024, H=32, HKV=1, D=64, kv_stride=1)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq")
 def test_example_sparse_mla_fwd():
     # small shapes for testing
     sparse_mla_fwd.test_sparse_mla_fwd(S=256, SKV=1024, H=64, HKV=1, DQK=576, DV=512, topk=256, check_correctness=False)
@@ -57,8 +54,7 @@ def test_example_sparse_mla_fwd_rocm():
     )
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq", ppu=(1, 5))
 def test_example_sparse_mla_fwd_fp8():
     # small shapes for testing
     sparse_mla_fwd_fp8.test_sparse_mla_fwd_fp8(S=256, SKV=1024, H=64, HKV=1, DQK=576, DV=512, topk=256, check_correctness=False)
@@ -71,8 +67,7 @@ def test_example_sparse_mla_fwd_pipelined():
     sparse_mla_fwd_pipelined.test_sparse_mla_fwd_pipelined(S=256, SKV=512, H=64, HKV=1, DQK=576, DV=512, topk=256, check_correctness=False)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq")
 def test_example_sparse_mla_bwd():
     sparse_mla_bwd.test_sparse_mla_bwd(S=256, SKV=512, H=64, HKV=1, DQKV=576, DV=512, topk=256, check_correctness=True)
     sparse_mla_bwd.test_sparse_mla_bwd(S=256, SKV=512, H=128, HKV=1, DQKV=576, DV=512, topk=256, check_correctness=True)  # test for large H

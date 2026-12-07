@@ -75,10 +75,9 @@ def _make_fp16_transposed_a_ss_gemm():
     return main
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0), cuda_mode="eq")
 def test_sm70_bf16_ss_gemm_uses_fma_fallback():
-    kernel = tilelang.compile(_make_bf16_ss_gemm(), target="cuda", out_idx=[2])
+    kernel = tilelang.compile(_make_bf16_ss_gemm(), target="auto", out_idx=[2])
     source = kernel.get_kernel_source()
     assert "mma_sync_sm70<tl::DataType::kBFloat16" not in source
 
@@ -90,10 +89,9 @@ def test_sm70_bf16_ss_gemm_uses_fma_fallback():
     tilelang.testing.torch_assert_close(c, ref, rtol=1e-2, atol=1e-2, max_mismatched_ratio=0.01)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0), cuda_mode="eq")
 def test_sm70_bf16_rs_gemm_uses_fma_fallback():
-    kernel = tilelang.compile(_make_bf16_ss_and_rs_gemm(), target="cuda", out_idx=[2])
+    kernel = tilelang.compile(_make_bf16_ss_and_rs_gemm(), target="auto", out_idx=[2])
     source = kernel.get_kernel_source()
     assert "mma_sync_sm70<tl::DataType::kBFloat16" not in source
 
@@ -106,10 +104,9 @@ def test_sm70_bf16_rs_gemm_uses_fma_fallback():
     tilelang.testing.torch_assert_close(c, ref, rtol=2e-2, atol=2e-2, max_mismatched_ratio=0.01)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0), cuda_mode="eq")
 def test_sm70_fp16_transposed_a_uses_fma_fallback():
-    kernel = tilelang.compile(_make_fp16_transposed_a_ss_gemm(), target="cuda", out_idx=[2])
+    kernel = tilelang.compile(_make_fp16_transposed_a_ss_gemm(), target="auto", out_idx=[2])
     source = kernel.get_kernel_source()
     assert "mma_sync_sm70" not in source
 

@@ -4,12 +4,12 @@ import example_convolution
 import example_convolution_autotune
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_example_convolution():
     example_convolution.main([])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_example_convolution_autotune():
     example_convolution_autotune.main()
 

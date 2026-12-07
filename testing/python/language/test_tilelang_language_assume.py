@@ -108,7 +108,7 @@ def test_assume_on_alloc_var():
     assert "if (" not in source
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_host_evaluable_assume_is_checked_at_runtime():
     @tilelang.jit
     def kernel_with_runtime_check():

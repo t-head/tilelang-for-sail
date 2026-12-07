@@ -25,6 +25,8 @@ __all__ = (
         "requires_llvm",
         "requires_cdna",
         "requires_cuda_or_cdna",
+        "requires_cuda_or_ppu",
+        "requires_cuda_or_ppu_compute_version",
         "requires_gfx950",
         "requires_ppu",
         "requires_ppu_compute_version",
@@ -209,6 +211,26 @@ def requires_gfx950(func):
     return _compose([func], marks)
 
 
+def _check_is_cuda_or_ppu() -> bool:
+    try:
+        target = determine_target("auto", return_object=True)
+        return target_is_cuda(target) or target_is_ppu(target)
+    except (ValueError, RuntimeError, AttributeError):
+        return False
+
+
+def requires_cuda_or_ppu(func):
+    """Skip the test unless the target is CUDA or PPU."""
+    is_cuda_or_ppu = _check_is_cuda_or_ppu()
+    marks = [
+        pytest.mark.skipif(
+            not is_cuda_or_ppu,
+            reason="Requires CUDA or PPU target",
+        ),
+    ]
+    return _compose([func], marks)
+
+
 def _check_is_ppu() -> bool:
     try:
         target = determine_target("auto", return_object=True)
@@ -328,6 +350,89 @@ def requires_cuda_compute_version_lt(major_version, minor_version=0):
 
 def requires_cuda_compute_version_le(major_version, minor_version=0):
     return requires_cuda_compute_version(major_version, minor_version, mode="le")
+
+
+def _compare_compute_version(compute_version, target_version, mode: str) -> bool:
+    if mode == "ge":
+        return compute_version >= target_version
+    elif mode == "gt":
+        return compute_version > target_version
+    elif mode == "le":
+        return compute_version <= target_version
+    elif mode == "lt":
+        return compute_version < target_version
+    elif mode == "eq":
+        return compute_version == target_version
+    else:
+        raise ValueError(f"Invalid mode: {mode}")
+
+
+def _normalize_version_tuple(version):
+    if isinstance(version, int):
+        return (version, 0)
+    if len(version) == 1:
+        return (version[0], 0)
+    return (version[0], version[1])
+
+
+def requires_cuda_or_ppu_compute_version(
+    cuda=(8, 0),
+    cuda_mode: str = "ge",
+    ppu=(1, 0),
+    ppu_mode: str = "ge",
+):
+    """Mark a test as requiring a CUDA compute version or a PPU compute version.
+
+    On CUDA targets, enforces ``cuda`` with ``cuda_mode`` (matching
+    ``requires_cuda_compute_version``). On PPU targets, enforces ``ppu`` with
+    ``ppu_mode`` (or accepts any PPU version when ``ppu is None``). On all
+    other targets, skips the test.
+    """
+    cuda_min = _normalize_version_tuple(cuda)
+    cuda_min_str = ".".join(str(v) for v in cuda_min)
+    ppu_min = _normalize_version_tuple(ppu) if ppu is not None else None
+    ppu_min_str = ".".join(str(v) for v in ppu_min) if ppu_min is not None else "any"
+
+    try:
+        target = determine_target("auto", return_object=True)
+        is_cuda = target_is_cuda(target)
+        is_ppu = target_is_ppu(target)
+    except (ValueError, RuntimeError, AttributeError):
+        is_cuda = False
+        is_ppu = False
+
+    if is_cuda:
+        try:
+            arch = nvcc.get_target_compute_version()
+            compute_version = nvcc.parse_compute_version(arch)
+        except (ValueError, RuntimeError):
+            compute_version = (0, 0)
+        ok = _compare_compute_version(compute_version, cuda_min, cuda_mode)
+        have_str = ".".join(str(v) for v in compute_version)
+        reason = f"Requires CUDA compute {cuda_mode} {cuda_min_str}, but have {have_str}"
+    elif is_ppu:
+        if ppu_min is None:
+            ok = True
+            reason = ""
+        else:
+            try:
+                arch = hgcc.get_target_compute_version()
+                compute_version = hgcc.parse_compute_version(arch)
+            except (ValueError, RuntimeError):
+                compute_version = (0, 0)
+            ok = _compare_compute_version(compute_version, ppu_min, ppu_mode)
+            have_str = ".".join(str(v) for v in compute_version)
+            reason = f"Requires PPU compute {ppu_mode} {ppu_min_str}, but have {have_str}"
+    else:
+        ok = False
+        reason = f"Requires CUDA compute {cuda_mode} {cuda_min_str} or PPU compute {ppu_mode} {ppu_min_str}"
+
+    marks = [pytest.mark.skipif(not ok, reason=reason)]
+
+    def inner(func):
+        return _compose([func], marks)
+
+    return inner
 
 
 def requires_ppu_compute_version(major_version, minor_version=0, mode="ge"):

@@ -34,7 +34,7 @@ def run_chain_equal(N=128, block_size=64, dtype=T.float32):
     torch.testing.assert_close(C, ref)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_chain_equal():
     run_chain_equal()
 

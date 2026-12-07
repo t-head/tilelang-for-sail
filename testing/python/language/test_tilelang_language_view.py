@@ -110,8 +110,7 @@ def fp4_to_uint8_view_test(rows_per_cta=16, mask_k=256):
     return main
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(10, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 def test_view_shared_fp4_to_uint8_compile():
     program = fp4_to_uint8_view_test()
     kernel = tl.compile(program, out_idx=-1)
@@ -144,7 +143,7 @@ def annotated_layout_on_dtype_changing_view_test():
     return main
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_annotated_layout_on_dtype_changing_view_compile():
     program = annotated_layout_on_dtype_changing_view_test()
     kernel = tl.compile(program, out_idx=-1)
@@ -185,13 +184,13 @@ def run_shared_reinterpret_view(shape, dtype, new_shape, new_dtype, swizzled):
     torch.testing.assert_close(d.view(torch.int16), ref.view(torch.int16), rtol=0, atol=0)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("swizzled", [False, True], ids=["linear", "swizzled"])
 def test_shared_view_narrowing_numeric(swizzled):
     run_shared_reinterpret_view((64, 64), T.float32, (64, 128), T.bfloat16, swizzled)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("swizzled", [False, True], ids=["linear", "swizzled"])
 def test_shared_view_widening_numeric(swizzled):
     run_shared_reinterpret_view((64, 128), T.bfloat16, (64, 64), T.float32, swizzled)

@@ -11,7 +11,7 @@ import torch
 
 import tilelang
 import tilelang.language as T
-from tilelang.testing import requires_cuda
+from tilelang.testing import requires_cuda_or_ppu
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def _torch_ref(A: torch.Tensor, op: str):
     raise ValueError(f"Unknown op: {op}")
 
 
-@requires_cuda
+@requires_cuda_or_ppu
 def test_issue_2524_reduce_sum_batch_gt_1():
     """reduce_sum with batch=2 — reducing_threads(64) < blockDim(128)."""
     torch.manual_seed(0)
@@ -70,7 +70,7 @@ def test_issue_2524_reduce_sum_batch_gt_1():
 
     kernel = tilelang.compile(
         _make_reduce_kernel(batch=2, op="sum"),
-        target="cuda",
+        target="auto",
     )
     C = torch.empty((16, 16), dtype=torch.float32, device="cuda")
     kernel(A, C)
@@ -81,7 +81,7 @@ def test_issue_2524_reduce_sum_batch_gt_1():
     assert ndiff == 0, f"Batch=2 sum had {ndiff} mismatches (max diff {diff.max().item():g})"
 
 
-@requires_cuda
+@requires_cuda_or_ppu
 def test_issue_2524_reduce_sum_batch_eq_1():
     """reduce_sum with batch=1 — sanity check (should always pass)."""
     torch.manual_seed(0)
@@ -90,7 +90,7 @@ def test_issue_2524_reduce_sum_batch_eq_1():
 
     kernel = tilelang.compile(
         _make_reduce_kernel(batch=1, op="sum"),
-        target="cuda",
+        target="auto",
     )
     C = torch.empty((16, 16), dtype=torch.float32, device="cuda")
     kernel(A, C)
@@ -101,7 +101,7 @@ def test_issue_2524_reduce_sum_batch_eq_1():
     assert ndiff == 0, f"Batch=1 sum had {ndiff} mismatches (max diff {diff.max().item():g})"
 
 
-@requires_cuda
+@requires_cuda_or_ppu
 def test_issue_2524_reduce_max_batch_gt_1():
     """reduce_max with batch=2 — reducing_threads(64) < blockDim(128)."""
     torch.manual_seed(0)
@@ -110,7 +110,7 @@ def test_issue_2524_reduce_max_batch_gt_1():
 
     kernel = tilelang.compile(
         _make_reduce_kernel(batch=2, op="max"),
-        target="cuda",
+        target="auto",
     )
     C = torch.empty((16, 16), dtype=torch.float32, device="cuda")
     kernel(A, C)
@@ -121,7 +121,7 @@ def test_issue_2524_reduce_max_batch_gt_1():
     assert ndiff == 0, f"Batch=2 max had {ndiff} mismatches (max diff {diff.max().item():g})"
 
 
-@requires_cuda
+@requires_cuda_or_ppu
 def test_issue_2524_reduce_min_batch_gt_1():
     """reduce_min with batch=2 — reducing_threads(64) < blockDim(128)."""
     torch.manual_seed(0)
@@ -130,7 +130,7 @@ def test_issue_2524_reduce_min_batch_gt_1():
 
     kernel = tilelang.compile(
         _make_reduce_kernel(batch=2, op="min"),
-        target="cuda",
+        target="auto",
     )
     C = torch.empty((16, 16), dtype=torch.float32, device="cuda")
     kernel(A, C)

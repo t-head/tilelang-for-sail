@@ -119,5 +119,15 @@ def test_elect_one_sync_runtime(thread_extent, expected_elected):
     )
 
 
+@tilelang.testing.requires_ppu
+def test_shuffle_elect_default():
+    """The upstream case: 256 threads, thread_extent 64 (one elected thread per 64-thread group)."""
+    num_threads, thread_extent = 256, 64
+    kernel = _elect_kernel_jit(num_threads, thread_extent)
+    result = kernel()
+    ref = _expected_mask(num_threads, thread_extent).to(device=result.device)
+    torch.testing.assert_close(result.cpu(), ref.cpu())
+
+
 if __name__ == "__main__":
     tilelang.testing.main()

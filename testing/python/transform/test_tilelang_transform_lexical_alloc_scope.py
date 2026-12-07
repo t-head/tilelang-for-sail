@@ -346,7 +346,7 @@ def test_storage_rewrite_preserves_scope():
 # ---------------------------------------------------------------------------
 # Test 10: CUDA codegen emits { } for the scope
 # ---------------------------------------------------------------------------
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_emits_braces():
     """The generated CUDA source should contain scoped { } blocks for explicitly marked allocs."""
 
@@ -366,7 +366,7 @@ def test_codegen_emits_braces():
                 # body, so its braces are not elided as redundant.
                 B[T.get_thread_binding(), k] = B[T.get_thread_binding(), k] + T.float32(1)
 
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== lexical_alloc_scope codegen ===")
     print(src)
@@ -406,7 +406,7 @@ def test_codegen_unwraps_scope_spanning_entire_loop_body():
     assert loop_pos >= 0 and decl_pos > loop_pos, f"Expected S declared inside the loop body:\n{src}"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_skips_redundant_top_level_braces():
     """The outermost top-level lexical scope should not emit a redundant brace block."""
 
@@ -430,7 +430,7 @@ def test_codegen_skips_redundant_top_level_braces():
             for k in T.serial(4):
                 B[T.get_thread_binding(), k] = C[T.get_thread_binding()]
 
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== top-level lexical_alloc_scope codegen ===")
     print(src)

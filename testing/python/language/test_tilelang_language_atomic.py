@@ -774,7 +774,7 @@ def test_atomic_memory_order():
     run_atomic_memory_order(4, 64, 64, 16, 16)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_addx2_half():
     run_atomic_addx2(32, 64, 8, 16, dtype=T.float16)
 
@@ -783,20 +783,19 @@ def test_atomic_addx2_float():
     run_atomic_addx2(32, 64, 8, 16, dtype=T.float32)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_add_mixed_dtype_fp16():
     run_atomic_add_mixed_dtype(8, T.float32, T.float16)
     run_atomic_addx2_mixed_dtype(32, 64, 8, 16, T.float32, T.float16)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0))
 def test_atomic_add_mixed_dtype_bf16():
     run_atomic_add_mixed_dtype(8, T.float32, T.bfloat16)
     run_atomic_addx2_mixed_dtype(32, 64, 8, 16, T.float32, T.bfloat16)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_different_memory_orders():
     run_atomic_different_memory_orders(32, 32, 8, 8, dtype=T.float32)
     run_atomic_different_memory_orders(32, 32, 8, 8, dtype=T.float16)
@@ -808,14 +807,13 @@ def test_atomic_different_memory_orders():
 _ORDERED_MEMORY_ORDERS = [("acquire", 2), ("release", 3), ("acq_rel", 4)]
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("memory_order, memory_order_id", _ORDERED_MEMORY_ORDERS)
 def test_atomic_add_vectorized_preserves_memory_order(memory_order, memory_order_id):
     run_atomic_add_vectorized_memory_order(64, 32, memory_order, memory_order_id, dtype=T.float16)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(8, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 @pytest.mark.parametrize("memory_order, memory_order_id", _ORDERED_MEMORY_ORDERS)
 def test_atomic_add_vectorized_preserves_memory_order_bf16(memory_order, memory_order_id):
     # bf16 takes a different device path depending on the target: below sm_90
@@ -833,8 +831,7 @@ def test_atomic_addx4_sliced_dst_compile():
     run_atomic_addx4_sliced_dst_compile(32, 8)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0))
 def test_atomic_addx4_16bit():
     for dtype in (T.float16, T.bfloat16):
         for offset in (0, 4):
@@ -845,8 +842,7 @@ def test_atomic_return_prev():
     run_atomic_return_prev(32, 32, 8, 8)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0))
 @pytest.mark.parametrize("dtype", [T.float16, T.bfloat16])
 def test_atomic_return_prev_16bit(dtype):
     run_atomic_return_prev(32, 32, 8, 8, dtype=dtype)
@@ -1144,14 +1140,14 @@ def test_atomic_store_rejects_unsupported_memory_orders(memory_order):
         _build_atomic_store_with_memory_order(memory_order)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_or_codegen():
     @T.prim_func
     def atomic_or_kernel(A: T.Tensor((1,), T.int32), mask: T.int32):
         with T.Kernel(1, threads=32):
             T.atomic_or(A[0], mask, memory_order="release")
 
-    kernel = tilelang.compile(atomic_or_kernel, out_idx=[0], target="cuda")
+    kernel = tilelang.compile(atomic_or_kernel, out_idx=[0], target="auto")
     source = kernel.get_kernel_source()
     assert "AtomicOr" in source
 
@@ -1400,7 +1396,7 @@ def run_atomic_scalar_return_prev(op_name):
     assert dst.item() == expected, f"{op_name} should still update Dst"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_scalar_return_prev():
     run_atomic_scalar_return_prev("atomic_max")
     run_atomic_scalar_return_prev("atomic_min")
@@ -1498,12 +1494,12 @@ def run_atomic_addx2_return_prev_16bit(dtype, torch_dtype):
     torch.testing.assert_close(dst, torch.tensor([11.0, 22.0], dtype=torch_dtype, device="cuda"))
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_addx2_return_prev_fp16():
     run_atomic_addx2_return_prev_16bit(T.float16, torch.float16)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_addx2_return_prev_bf16():
     run_atomic_addx2_return_prev_16bit(T.bfloat16, torch.bfloat16)
 
@@ -1526,12 +1522,12 @@ def run_atomic_addx4_return_prev_16bit(dtype, torch_dtype):
     torch.testing.assert_close(dst, torch.tensor([11.0, 22.0, 33.0, 44.0], dtype=torch_dtype, device="cuda"))
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_addx4_return_prev_fp16():
     run_atomic_addx4_return_prev_16bit(T.float16, torch.float16)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_atomic_addx4_return_prev_bf16():
     run_atomic_addx4_return_prev_16bit(T.bfloat16, torch.bfloat16)
 
@@ -1610,8 +1606,7 @@ def run_atomic_add_contended(N, threads, dtype):
     assert float(out[0]) == float(N), f"lost updates: got {float(out[0])}, expected {N}"
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(7, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 0))
 def test_atomic_add_contended_bf16():
     # bf16 is the dtype whose pre-SM80 add is a CAS loop; float32 contention is
     # already covered by the multi-block test_atomic_add above.
@@ -1637,8 +1632,7 @@ def atomic_add_fp32_shared_sm90_program(N, threads):
     return atomic_add_fp32_shared_sm90
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_atomic_add_fp32_shared_stays_scalar_on_sm90():
     n = 256
     kernel = atomic_add_fp32_shared_sm90_program(n, 128)
@@ -1786,7 +1780,7 @@ def _invariant_reference(which, a):
     return ref
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("which,dtype,max_width", _INVARIANT_CASES + [(2, T.float32, 1), (5, T.float32, 1)])
 def test_atomic_add_invariant_destination(which, dtype, max_width):
     kernel = atomic_add_invariant_program(which, dtype)
@@ -1798,7 +1792,7 @@ def test_atomic_add_invariant_destination(which, dtype, max_width):
     torch.testing.assert_close(b, _invariant_reference(which, a), atol=0, rtol=0)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("program", [atomic_add_invariant_shared_program, atomic_add_invariant_memory_order_program])
 def test_atomic_add_invariant_shared_and_memory_order(program):
     a = torch.arange(1, _INV_EXTENT + 1, dtype=torch.float16, device="cuda")

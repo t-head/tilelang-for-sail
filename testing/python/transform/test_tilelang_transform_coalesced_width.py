@@ -8,6 +8,11 @@ import tilelang.testing
 @pytest.fixture(
     params=[
         pytest.param({"kind": "cuda", "arch": "sm_80"}, marks=tilelang.testing.requires_cuda.marks(), id="cuda"),
+        pytest.param(
+            {"kind": "ppu", "arch": "ppu_10"},
+            marks=pytest.mark.skipif(not tilelang.testing._check_is_ppu(), reason="Requires PPU target"),
+            id="ppu",
+        ),
         pytest.param({"kind": "hip", "mcpu": "gfx942"}, marks=tilelang.testing.requires_rocm.marks(), id="rocm"),
     ]
 )

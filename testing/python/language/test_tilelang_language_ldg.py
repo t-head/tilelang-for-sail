@@ -252,8 +252,7 @@ def test_ldg128_predicated_codegen():
     torch.testing.assert_close(Y, Y_ref, atol=1e-5, rtol=1e-5)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(10, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 def test_ldg256_predicated_codegen():
     """Test that ldg256 with predicate generates tl::load_global_256_conditional(ptr, pred) in CUDA source."""
 

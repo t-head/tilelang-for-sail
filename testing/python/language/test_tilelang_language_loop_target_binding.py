@@ -77,7 +77,7 @@ def test_assignment_to_expired_var_is_fresh_binding():
     assert count_local_var_stores(expired_var_kernel()) == 1
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_assignment_to_expired_var_execution():
     result = torch.full((4,), -1, dtype=torch.int32, device="cuda")
     tilelang.compile(expired_var_kernel())(result)
@@ -99,7 +99,7 @@ def test_assignment_to_live_var_in_nested_regions_is_store():
     assert count_local_var_stores(kernel) == 2
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_tuple_loop_target_ignores_underscore_var():
     @T.prim_func
     def kernel(A: T.Tensor((4,), "int32")):
@@ -113,7 +113,7 @@ def test_tuple_loop_target_ignores_underscore_var():
     torch.testing.assert_close(result.cpu(), torch.tensor([0, 1, 2, 3], dtype=torch.int32), rtol=0, atol=0)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("kind", ["serial", "parallel", "unroll", "stepped", "grid"])
 @pytest.mark.parametrize("live", [False, True])
 def test_loop_target_execution(kind, live):
@@ -149,7 +149,7 @@ def test_expired_local_read_still_rejected():
                 A[0] = value
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_regular_mutable_assignment_and_tuple_swap():
     @T.prim_func
     def kernel(A: T.Tensor((2,), "int32")):

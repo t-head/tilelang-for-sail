@@ -13,7 +13,7 @@ from tilelang.layout import Layout
 REJECT_MATCH = r"Shared buffer `shared` has symbolic extent"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_annotated_layout_on_symbolic_shared_rejected():
     m = T.dynamic("m")
 
@@ -29,7 +29,7 @@ def test_annotated_layout_on_symbolic_shared_rejected():
         tilelang.compile(kernel, out_idx=[1])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_inferred_layout_on_symbolic_shared_rejected():
     # Scan ops infer a linear shared layout, so this reaches the same remap
     # site as T.annotate_layout and must fail the same way.
@@ -47,7 +47,7 @@ def test_inferred_layout_on_symbolic_shared_rejected():
         tilelang.compile(kernel, out_idx=[1])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_symbolic_shared_without_layout_still_compiles():
     m = T.dynamic("m")
 

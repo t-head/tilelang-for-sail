@@ -29,7 +29,7 @@ def _pack_signed_values(values: list[int], nbit: int) -> torch.Tensor:
         (8, [-128, -17, -1, 0, 1, 42, 127]),
     ],
 )
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_u32_to_int_to_float_sign_extends_subword_values(nbit, values):
     """Signed sub-word decode should preserve negative values from uint32 storage."""
 
@@ -43,7 +43,7 @@ def test_u32_to_int_to_float_sign_extends_subword_values(nbit, values):
             for i in T.serial(num_values):
                 decoded_values[i] = _tir_u32_to_int_to_float(nbit, packed_values[i // lanes_per_word], i % lanes_per_word, "float32")
 
-    kernel = tilelang.compile(main, target="cuda")
+    kernel = tilelang.compile(main, target="auto")
     packed = _pack_signed_values(values, nbit)
     out = torch.empty(num_values, dtype=torch.float32, device="cuda")
     kernel(packed, out)

@@ -5,7 +5,7 @@ import pytest
 from tilelang import tvm
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_access_ptr_cp_async_codegen():
     """Smoke-test codegen for T.access_ptr -> tl.access_ptr -> tvm_access_ptr -> cp.async."""
 
@@ -24,14 +24,14 @@ def test_access_ptr_cp_async_codegen():
             # Keep the shared buffer live so the pointers remain in generated code.
             B[0] = S[8]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== access_ptr cp.async codegen ===")
     print(src)
     assert "cp_async_gs<16>" in src, "Expected cp_async_gs<16> in generated CUDA source"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_vectorized_cp_async_num_elems_codegen():
     """Check vectorized tl.ptx_cp_async widens logical element counts."""
 
@@ -52,7 +52,7 @@ def test_vectorized_cp_async_num_elems_codegen():
             T.ptx_wait_group(0)
             B[0] = S[0]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== vectorized cp.async codegen ===")
     print(src)
@@ -60,7 +60,7 @@ def test_vectorized_cp_async_num_elems_codegen():
     assert "cp_async_gs<2>" not in src, "Did not expect scalar cp.async width in generated CUDA source"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_vectorized_int4_cp_async_num_elems_codegen():
     """Check subbyte tl.ptx_cp_async derives PTX bytes from logical element counts."""
 
@@ -81,14 +81,14 @@ def test_vectorized_int4_cp_async_num_elems_codegen():
             T.ptx_wait_group(0)
             B[0] = S[0]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== vectorized int4 cp.async codegen ===")
     print(src)
     assert "cp_async_gs<16>" in src, "Expected 32 x int4 elems to fold into cp_async_gs<16>"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_async_copy_tileop_lowers_to_cp_async():
     """Check T.async_copy always uses CPAsync path and does not auto-wait."""
 
@@ -102,7 +102,7 @@ def test_async_copy_tileop_lowers_to_cp_async():
             T.async_copy(A[0:4], S)
             T.copy(S, B[0:4])
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== async_copy -> cp.async codegen ===")
     print(src)
@@ -111,7 +111,7 @@ def test_async_copy_tileop_lowers_to_cp_async():
     assert "tl::cp_async_wait<0>" not in src, "Did not expect async_copy lowering to auto-emit wait"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_async_copy_tileop_rejects_invalid_cp_async_scope():
     """Check T.async_copy rejects non global->shared patterns."""
 
@@ -132,11 +132,10 @@ def test_async_copy_tileop_rejects_invalid_cp_async_scope():
         tvm.error.InternalError,
         match="T\\.async_copy only supports global->shared/shared\\.dyn copies",
     ):
-        tilelang.compile(main, out_idx=[1], target="cuda")
+        tilelang.compile(main, out_idx=[1], target="auto")
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(8, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 def test_parallel_simt_copy_respects_enable_async_copy_config():
     """Check `tl.enable_async_copy=False` disables auto cp.async rewriting."""
 
@@ -154,7 +153,7 @@ def test_parallel_simt_copy_respects_enable_async_copy_config():
     kernel = tilelang.compile(
         main,
         out_idx=[1],
-        target="cuda",
+        target="auto",
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_ASYNC_COPY: False},
     )
     src = kernel.get_kernel_source()
@@ -163,8 +162,7 @@ def test_parallel_simt_copy_respects_enable_async_copy_config():
     assert "cp_async_gs<" not in src, "Did not expect cp_async_gs when async copy is disabled"
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(8, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 def test_async_copy_oob_lowers_to_predicated_cp_async_without_wait():
     """Check T.async_copy supports OOB via predicated cp.async and does not auto-wait."""
 
@@ -184,7 +182,7 @@ def test_async_copy_oob_lowers_to_predicated_cp_async_without_wait():
             # Don't read S here (no wait). Keep B live so kernel has an output.
             B[0, 0] = A[0, 0]
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     src = kernel.get_kernel_source()
     print("=== OOB async_copy -> predicated cp.async codegen ===")
     print(src)

@@ -67,7 +67,7 @@ def _make_extract_lane_kernel(dtype, vector_dtype):
     return kernel
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     "dtype,vector_dtype,scalar_type",
     [
@@ -76,7 +76,7 @@ def _make_extract_lane_kernel(dtype, vector_dtype):
     ],
 )
 def test_extract_lane_cuda(dtype, vector_dtype, scalar_type):
-    kernel = tilelang.compile(_make_extract_lane_kernel(dtype, vector_dtype), out_idx=-1, target="cuda")
+    kernel = tilelang.compile(_make_extract_lane_kernel(dtype, vector_dtype), out_idx=-1, target="auto")
     source = kernel.get_kernel_source()
     assert f"B[0] = {scalar_type}(" in source
     assert f"B[1] = {scalar_type}(" in source

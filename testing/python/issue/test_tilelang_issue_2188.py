@@ -9,7 +9,7 @@ import tilelang.language as T
 import tilelang.testing
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_named_barrier_arrive_api():
     """T.named_barrier_arrive emits the CUDA named-barrier arrive helper."""
 

@@ -50,10 +50,10 @@ def test_tma_store_selection_uses_copy_bounds():
     assert "CUtensorMap" in partial_tile_linear_layout_source
 
 
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tma_store_partial_tile_runtime():
     n, block = 1000, 256
-    kernel = tilelang.compile(_make_tma_store_kernel(n, block, annotate_linear=True), target="cuda")
+    kernel = tilelang.compile(_make_tma_store_kernel(n, block, annotate_linear=True), target="auto")
 
     sentinel = -1.0
     padded_n = (n + block - 1) // block * block

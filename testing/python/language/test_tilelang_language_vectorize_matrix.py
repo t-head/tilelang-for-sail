@@ -141,7 +141,7 @@ def test_pred_copy_int4_numeric():
     assert (dst == 0).all()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("fill_value", [1, 5])
 def test_fill_int4_nonzero_numeric(fill_value):
     """int4 constant fill: checks the packed-nibble constant path (every
@@ -193,7 +193,7 @@ def test_fill_scalar_var_fp32_numeric(execution_backend):
         assert (dst.view(torch.int32) == bits).all()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_fill_scalar_var_fp8_numeric():
     """fp8 fill from a runtime scalar: a non-constant broadcast replicated
     across the 256-bit carrier (tl::broadcast byte replication)."""
@@ -205,7 +205,7 @@ def test_fill_scalar_var_fp8_numeric():
     assert (dst.view(torch.uint8) == scalar.view(torch.uint8)[0]).all()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_fill_scalar_var_int8_numeric():
     """int8 fill from a runtime scalar (non-constant byte broadcast)."""
     kernel = _fill_var_kernel("int8")
@@ -235,7 +235,7 @@ def test_fill_scalar_var_fp4_numeric():
     assert (dst == 0x44).all()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_fill_fp16_numeric():
     """fp16 constant fill: at 16 lanes (256 bits) the broadcast goes through
     tl::pack_float16x4, which used to reject cutlass::half_t arguments."""

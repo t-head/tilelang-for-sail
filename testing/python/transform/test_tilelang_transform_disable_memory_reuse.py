@@ -73,7 +73,7 @@ def _make_no_overlap_kernel(disable_reuse: bool):
     return kernel
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_disable_reuse_data_integrity():
     """Allocate multiple shared buffers, copy data in, compute sum, copy out.
 
@@ -91,7 +91,7 @@ def test_disable_reuse_data_integrity():
     torch.testing.assert_close(d, ref, rtol=1e-3, atol=1e-3)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_disable_reuse_no_overlap():
     """Two sequential buffers must NOT share the same offset when reuse is disabled.
 

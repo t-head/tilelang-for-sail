@@ -5,7 +5,7 @@ import tilelang.testing
 import tilelang.language as T
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_2393_serial_reduce_gemm_fragment_is_rejected():
     """#2393: a serial reduce of a GEMM-output (MMA-layout) fragment used to fail
     with an unhelpful internal error ("contains inner var j"). Now rejected with

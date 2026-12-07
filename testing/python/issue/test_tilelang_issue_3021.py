@@ -30,7 +30,7 @@ def _make_not_kernel(threads):
     return main
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     "threads",
     [

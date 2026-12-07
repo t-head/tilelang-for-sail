@@ -524,8 +524,7 @@ def test_tiled_ws_stage1_dynamic_loop_start():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tiled_ws_correctness():
     """End-to-end correctness test: pipelined GEMM via tiled WS."""
     import torch
@@ -543,8 +542,7 @@ def test_tiled_ws_correctness():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tiled_ws_stage3():
     """Pipelined GEMM with 3 stages."""
     import torch
@@ -562,8 +560,7 @@ def test_tiled_ws_stage3():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tiled_ws_dual_gemm_shared_accumulator_correctness():
     """Regression test for #2547.
 
@@ -593,8 +590,7 @@ def test_tiled_ws_dual_gemm_shared_accumulator_correctness():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tiled_ws_dual_gemm_shared_accumulator_disable_wgmma():
     """Same dual-GEMM-into-one-accumulator pattern, with WGMMA disabled.
 
@@ -631,7 +627,7 @@ def _compile_tvm_ffi(func, pass_configs=None, **kwargs):
     with tilelang.testing.without_kernel_cache():
         return tilelang.compile(
             func,
-            target="cuda",
+            target="auto",
             execution_backend="tvm_ffi",
             pass_configs=pass_configs or {},
             **kwargs,
@@ -688,8 +684,7 @@ def test_tiled_ws_swizzled_layout_allows_ws():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_tiled_ws_incompatible_layout_blocks_ws():
     """A non-swizzle, non-linear layout on ALL TMA copy targets should block WS.
 
