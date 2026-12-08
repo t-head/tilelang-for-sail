@@ -3923,6 +3923,51 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
     os << func_name << "(" << PrintExpr(op->args[0]) << ", "
        << PrintExpr(op->args[1]) << ")";
     return true;
+  } else if (op->op.same_as(tl::fma()) || op->op.same_as(tl::fmul())) {
+    // Round-to-nearest multiply / FMA with a guaranteed instruction boundary.
+    // Scalars emit the IEEE "rn" intrinsics; vectors expand lane-by-lane.
+    bool is_fma = op->op.same_as(tl::fma());
+    DataType t = op->dtype;
+    PPUIEEEMath math_func;
+    std::string func_name =
+        math_func(t.element_of(), is_fma ? "fmaf" : "fmul", "rn");
+    if (t.is_scalar()) {
+      os << func_name << "(" << PrintExpr(op->args[0]) << ", "
+         << PrintExpr(op->args[1]);
+      if (is_fma) {
+        os << ", " << PrintExpr(op->args[2]);
+      }
+      os << ")";
+    } else {
+      std::vector<PrimExpr> args(op->args.begin(), op->args.end());
+      std::string sret = name_supply_->FreshName("_");
+      this->PrintIndent();
+      this->PrintType(t, stream);
+      stream << ' ' << sret << ";\n";
+      int ssa_scope = BeginScope();
+      {
+        std::vector<std::string> vec_ids;
+        vec_ids.reserve(args.size());
+        for (const PrimExpr &arg : args) {
+          vec_ids.push_back(SSAGetID(PrintExpr(arg), arg.dtype()));
+        }
+        for (int i = 0; i < t.lanes(); ++i) {
+          std::ostringstream value_temp;
+          value_temp << func_name << "(";
+          for (size_t j = 0; j < vec_ids.size(); ++j) {
+            if (j != 0) {
+              value_temp << ", ";
+            }
+            PrintVecElemLoad(vec_ids[j], args[j].dtype(), i, value_temp);
+          }
+          value_temp << ")";
+          PrintVecElemStore(sret, t, i, value_temp.str());
+        }
+      }
+      EndScope(ssa_scope);
+      os << sret;
+    }
+    return true;
   } else if (op->op.same_as(tl::fast_rcp())) {
     need_math_h_ = true;
     ICHECK(op->dtype.is_float() && op->dtype.bits() == 32 &&
