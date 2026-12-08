@@ -3068,6 +3068,11 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
              op->op.same_as(tl::tcgen05_after_thread_sync())) {
     LOG(FATAL) << "PPU only supports ppu0010/ppu0015; TCGEN05/TMEM lowering "
                << "requires Blackwell ppu0015+.";
+  } else if (op->op.same_as(tl::ptx_mma_block_scale())) {
+    LOG(FATAL)
+        << "tl.ptx_mma_block_scale is an SM120a NVF4 block-scaled MMA "
+        << "intrinsic and is not available on PPU. Use T.gemm_blockscaled "
+        << "for the PPU block-scaled GEMM path.";
   } else if (op->op.same_as(builtin::ptx_ldmatrix())) {
     // arg 0: whether the matrix is loaded in column major format or not.
     // arg 1: number of matrices to load.
