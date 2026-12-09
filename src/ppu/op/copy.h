@@ -77,6 +77,12 @@ std::optional<AIUWarpPartition> FindAIUWarpPartition(int swizzle_bytes,
 CopyInstSelection SelectCopyInstForLowering(const CopyNode &op,
                                             const CopyAnalysisContext &ctx);
 
+// Reject WS candidates whose known transaction constraints require synchronous
+// cp.async lowering before any pipeline buffers or thread extents are
+// rewritten.
+bool PPUWSCopyRequiresSynchronousCPAsync(const CopyNode &op,
+                                         int producer_threads);
+
 } // namespace ppu
 } // namespace tl
 } // namespace tvm

@@ -39,8 +39,14 @@ def test_automatic_aiu_matches_explicit_preference(num_stages, enabled):
     assert automatic == preferred
     assert ("tl::aiu_load(" in automatic) == enabled
     if enabled:
-        assert automatic.count("tl::aiu_load(") == 2 * automatic.count("tl::cp_async_commit()")
-        assert "tl::cp_async_wait" in automatic
+        if num_stages > 1:
+            assert "uint64_t mbarrier_mem[" in automatic
+            assert "mbarrier_cp_async_arrive_noinc" in automatic
+            assert "tl::cp_async_commit()" not in automatic
+            assert "tl::cp_async_wait" not in automatic
+        else:
+            assert automatic.count("tl::aiu_load(") == 2 * automatic.count("tl::cp_async_commit()")
+            assert "tl::cp_async_wait" in automatic
         assert "__syncthreads()" in automatic
 
 

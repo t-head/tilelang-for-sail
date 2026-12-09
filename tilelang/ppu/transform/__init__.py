@@ -82,6 +82,16 @@ def PersistThreadblock():
     return _ffi_api.PersistThreadblock()  # type: ignore
 
 
+def ProducerConsumerWarpSpecialized():
+    """Rewrite eligible PPU pipelines into producer/consumer thread ranges."""
+    return _ffi_api.ProducerConsumerWarpSpecialized()  # type: ignore
+
+
+def LowerSharedBarrier():
+    """Lower PPU shared mbarrier allocation and initialization."""
+    return _ffi_api.LowerSharedBarrier()  # type: ignore
+
+
 __all__ = [
     "LowerThreadAllreduce",
     "LowerL2Persistent",
@@ -95,4 +105,6 @@ __all__ = [
     "LowerTileOp",
     "ReorderAIULoads",
     "PersistThreadblock",
+    "ProducerConsumerWarpSpecialized",
+    "LowerSharedBarrier",
 ]
