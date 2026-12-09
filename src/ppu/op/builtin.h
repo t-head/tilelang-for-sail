@@ -27,6 +27,13 @@ static constexpr const char *kPpuD2DDispatchPingPong =
     "tl.ppu.d2d_dispatch_pingpong";
 static constexpr const char *kPpuOneBatchPerCE = "tl.ppu.one_batch_per_ce";
 static constexpr const char *kPpuTbPerCu = "tl.ppu.tb_per_cu";
+static constexpr const char *kPPUWSProducerThreads =
+    "tl.ppu_ws_producer_threads";
+
+// Internal WS annotations keep asynchronous completion ownership explicit.
+static constexpr const char *kPPUWSRequireAsync = "tl.ppu_ws_require_async";
+static constexpr const char *kPPUWSAiuFallbackCommit =
+    "tl.ppu_ws_aiu_fallback_commit";
 
 TVM_DLL const Op &tix_ldmatrix_b8();
 TVM_DLL const Op &tix_ldmatrix_swzl();
