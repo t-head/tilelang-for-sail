@@ -1755,49 +1755,49 @@
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_codegen[bfloat16-__tl_cvt_f32x1_to_bf16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_codegen[float16-__tl_cvt_f32x1_to_f16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_packed_codegen[bfloat16-__tl_cvt_f32x2_to_bf16x2_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_packed_codegen[float16-__tl_cvt_f32x2_to_f16x2_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_per_element_rbits_codegen[bfloat16-__tl_cvt_f32x1_to_bf16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_per_element_rbits_codegen[float16-__tl_cvt_f32x1_to_f16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_rejects_sat_false[bfloat16]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_rejects_sat_false[float16]",
     "extra_args": [],
-    "reason": "Stochastic rounding codegen requires the CUDA backend, which is not included in the PPU build."
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_language_atomic.py",
@@ -7473,193 +7473,193 @@
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_codegen",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_compiles_for_sm100a[float4_e2m1fn-__tl_cvt_f32x1_to_e2m1x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_compiles_for_sm100a[float8_e4m3fn-__tl_cvt_f32x1_to_e4m3x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_compiles_for_sm100a[float8_e5m2-__tl_cvt_f32x1_to_e5m2x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_compiles_for_sm100a[bfloat16-__tl_cvt_f32x1_to_bf16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_compiles_for_sm100a[float16-__tl_cvt_f32x1_to_f16x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_requires_sm100a[bfloat16-Stochastic rounding f32-to-BF16 requires sm_100a]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp16_bf16_requires_sm100a[float16-Stochastic rounding f32-to-FP16 requires sm_100a]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp4_lanes[1024-128-__tl_cvt_f32x4_to_e2m1x4_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp4_lanes[128-128-__tl_cvt_f32x1_to_e2m1x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp4_lanes[256-128-__tl_cvt_f32x2_to_e2m1x2_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp4_lanes[512-128-__tl_cvt_f32x4_to_e2m1x4_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp8_lanes[1024-128-__tl_cvt_f32x4_to_e4m3x4_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp8_lanes[128-128-__tl_cvt_f32x1_to_e4m3x1_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp8_lanes[256-128-__tl_cvt_f32x2_to_e4m3x2_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_fp8_lanes[512-128-__tl_cvt_f32x4_to_e4m3x4_rs_sat]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[idiv2-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[idiv2-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[idiv4-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[idiv4-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[per_element-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[per_element-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[rng_rand-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[rng_rand-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[scalar-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_rbits_invariance[scalar-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_100-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_100-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_100-float8_e5m2]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_89-float4_e2m1fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_89-float8_e4m3fn]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_static_asserts_without_sm100a_feature[sm_89-float8_e5m2]",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Premise gone on PPU: the case asserts the CUDA static_assert that rejects stochastic rounding on non-sm_100a archs; PPU has no sm_89/sm_100 arch and this branch's software rs lowering works on ppu_10 and ppu_15, so nothing is raised; no mirror is built"
   },
   {
     "file_path": "testing/python/language/test_tilelang_language_access_ptr_codegen.py",
