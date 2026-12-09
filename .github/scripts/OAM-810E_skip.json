@@ -18417,7 +18417,7 @@
     "file_path": "testing/python/transform/test_tilelang_transform_lexical_alloc_scope.py",
     "test_filter": "test_codegen_unwraps_scope_spanning_entire_loop_body",
     "extra_args": [],
-    "reason": "Run-time support for gpu not present"
+    "reason": "Mirror in testing/python/ppu/transform/test_ppu_transform_lexical_alloc_scope.py: the node passes on 890 and 810 with the loop-body scope unwrap; the upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/transform/test_tilelang_transform_loop_vectorize.py",
