@@ -519,14 +519,21 @@ jobs:
 
       - name: Build and Test on PPU
         id: ppu-test
-        uses: t-head/ppu-scheduler-action@main
+        uses: t-head/ci-infra/cluster-run@main
         with:
           image: download.t-head.cn/docker_release/pytorch:sdk2.2.0-2.13.0-ubuntu24.04-hggcrt3-py312-20261005
           nnodes: 0
           nproc_per_node: 1
           node_selector: "board-type=${{ matrix.board }}"
           namespace: ppu-sched
-          host_volumes: /nas_aisw:/nas_aisw,/wl_nas:/mnt/wl_nas
+          # NAS roots are read-only by cluster-run policy; the result root is
+          # outside the run working directory -> explicit rw declaration.
+          host_volumes: /wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:/mnt/wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:rw
+          # Keep the pre-migration memory budget. The shared Action now defaults to
+          # 100Gi per 810E card (1600Gi whole-node cap / 16 cards), which OOM-kills the
+          # flash-attn source build in this job; it previously received 112Gi.
+          container_options: |
+            memory: "${{ matrix.board == 'ZW-M890P' && '256Gi' || '112Gi' }}"
           extra_env: BOARD_TYPE=${{ matrix.board }}
           timeout_minutes: 300
           command: |
