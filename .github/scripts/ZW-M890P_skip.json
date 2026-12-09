@@ -5025,7 +5025,7 @@
     "file_path": "testing/python/components/test_cuda_shared_memory_alias_codegen.py",
     "test_filter": "test_static_and_local_fp4_allocations_use_packed_extents",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/components/test_ppu_shared_memory_alias_codegen.py::test_static_and_local_fp4_allocations_use_packed_extents, which asserts fp4_e2_t A_shared[64] and fp4_e2_2_t A_local_packed[64]; needs the scalar-fp4 shared extent halving in codegen_ppu.cc"
   },
   {
     "file_path": "testing/python/components/test_cuda_shared_memory_alias_codegen.py",
