@@ -15,6 +15,13 @@ static constexpr const char *kDisableAIULower = "tl.disable_aiu_lower";
 static constexpr const char *kDisableLdmatSwzl = "tl.disable_ldmat_swzl";
 static constexpr const char *kDisableLdmatSwzlCostModel =
     "tl.disable_ldmat_swzl_cost_model";
+static constexpr const char *kPPUWSProducerThreads =
+    "tl.ppu_ws_producer_threads";
+
+// Internal WS annotations keep asynchronous completion ownership explicit.
+static constexpr const char *kPPUWSRequireAsync = "tl.ppu_ws_require_async";
+static constexpr const char *kPPUWSAiuFallbackCommit =
+    "tl.ppu_ws_aiu_fallback_commit";
 
 TVM_DLL const Op &tix_ldmatrix_b8();
 TVM_DLL const Op &tix_ldmatrix_swzl();

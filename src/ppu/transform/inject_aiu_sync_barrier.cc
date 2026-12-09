@@ -2,6 +2,7 @@
  * \brief Inject commit/wait sync barriers for AIU loads in stage=0 loops
  * \file inject_aiu_sync_barrier.cc
  */
+#include <tvm/ffi/extra/structural_equal.h>
 #include <tvm/ffi/reflection/registry.h>
 #include <tvm/s_tir/stmt.h>
 #include <tvm/tirx/analysis.h>
@@ -11,9 +12,12 @@
 #include <tvm/tirx/stmt_functor.h>
 #include <tvm/tirx/transform.h>
 
+#include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "cuda/op/builtin.h"
 #include "ppu/op/builtin.h"
 #include "ppu/op/copy.h"
 
@@ -82,6 +86,42 @@ bool ContainsAIULoad(const Stmt &stmt) {
   return !CompilerAIULoadCollector().Collect(stmt).empty();
 }
 
+using AIUPointerAliasMap = std::unordered_map<const VarNode *, PrimExpr>;
+
+class AIUPointerAliasCollector : public StmtExprVisitor {
+public:
+  static AIUPointerAliasMap Collect(const Stmt &stmt) {
+    AIUPointerAliasCollector collector;
+    collector.VisitStmt(stmt);
+    return std::move(collector.aliases_);
+  }
+
+private:
+  void AddAlias(const Var &var, const PrimExpr &value) {
+    auto it = aliases_.find(var.get());
+    if (it == aliases_.end()) {
+      aliases_.emplace(var.get(), value);
+    } else if (it->second.defined() &&
+               !ffi::StructuralEqual()(it->second, value)) {
+      // Conflicting aliases make the destination unknown, forcing conservative
+      // waits.
+      it->second = PrimExpr();
+    }
+  }
+
+  void VisitStmt_(const BindNode *op) final {
+    AddAlias(op->var, op->value);
+    StmtExprVisitor::VisitStmt_(op);
+  }
+
+  void VisitExpr_(const LetNode *op) final {
+    AddAlias(op->var, op->value);
+    StmtExprVisitor::VisitExpr_(op);
+  }
+
+  AIUPointerAliasMap aliases_;
+};
+
 /*!
  * \brief Check if a statement already contains a commit scope, in either the
  * AttrStmt form (async_commit_queue_scope) or the lowered call form
@@ -129,6 +169,22 @@ Stmt MakeWait(const Stmt &body, int wait_count) {
                            IntImm(DataType::Int(32), wait_count), body));
 }
 
+const AttrStmtNode *MatchWaitAllScope(const Stmt &stmt) {
+  const auto *queue = stmt.as<AttrStmtNode>();
+  if (queue == nullptr ||
+      queue->attr_key != s_tir::attr::async_wait_queue_scope ||
+      !is_zero(queue->value)) {
+    return nullptr;
+  }
+  const auto *count = queue->body.as<AttrStmtNode>();
+  if (count == nullptr ||
+      count->attr_key != s_tir::attr::async_wait_inflight_count ||
+      !is_zero(count->value)) {
+    return nullptr;
+  }
+  return count;
+}
+
 /*!
  * \brief A pending commit group, or a conservative batch across branches.
  * Entries retain FIFO order. Conditional batches only track destinations:
@@ -136,13 +192,30 @@ Stmt MakeWait(const Stmt &body, int wait_count) {
  */
 struct PendingGroup {
   std::unordered_set<const VarNode *> dst_vars;
+  // An unresolved destination may alias any buffer accessed by a later stmt.
+  bool unknown_destination = false;
   // Container exits summarize destinations, not a fixed number of commits.
   bool unknown_count = false;
+
+  bool HasDestination() const {
+    return unknown_destination || !dst_vars.empty();
+  }
+
+  void ClearDestinations() {
+    dst_vars.clear();
+    unknown_destination = false;
+  }
+
+  void MergeDestinations(const PendingGroup &other) {
+    dst_vars.insert(other.dst_vars.begin(), other.dst_vars.end());
+    unknown_destination = unknown_destination || other.unknown_destination;
+  }
 };
 
 class AIUSyncBarrierInjector : public StmtExprMutator {
 public:
-  explicit AIUSyncBarrierInjector(bool wait_all) : wait_all_(wait_all) {}
+  AIUSyncBarrierInjector(bool wait_all, AIUPointerAliasMap pointer_aliases)
+      : wait_all_(wait_all), pointer_aliases_(std::move(pointer_aliases)) {}
 
   Stmt VisitStmt_(const AttrStmtNode *op) final {
     if (op->attr_key == s_tir::attr::async_scope ||
@@ -159,19 +232,59 @@ public:
   }
 
   Stmt VisitStmt_(const ForNode *op) final {
-    // Recurse into the loop body with in_for_body_ flag set,
-    // so SeqStmt handler can do wrap-around for loop-carried dependencies.
-    bool old = in_for_body_;
-    in_for_body_ = true;
-    Stmt result = StmtExprMutator::VisitStmt_(op);
-    in_for_body_ = old;
-    return result;
+    return VisitLoop(GetRef<For>(op));
+  }
+
+  Stmt VisitStmt_(const WhileNode *op) final {
+    return VisitLoop(GetRef<While>(op));
   }
 
   Stmt VisitStmt_(const SeqStmtNode *op) final {
+    return SeqStmt(RewriteSeq(op->seq));
+  }
+
+  template <typename LoopRef> Stmt VisitLoop(LoopRef loop) {
+    bool old = in_loop_body_;
+    in_loop_body_ = true;
+    const auto *attr = loop->body.template as<AttrStmtNode>();
+    bool owned_scope =
+        attr && (attr->attr_key == s_tir::attr::async_scope ||
+                 attr->attr_key == s_tir::attr::async_commit_queue_scope);
+    // A nested loop owns the backedge for all work it can issue.
+    bool nested_loop = loop->body.template as<ForNode>() ||
+                       loop->body.template as<WhileNode>();
+    // Non-Seq bodies still need forward and backedge analysis across the whole
+    // loop body.
+    if (!nested_loop && !owned_scope &&
+        !loop->body.template as<SeqStmtNode>() && ContainsAIULoad(loop->body)) {
+      Array<Stmt> body = RewriteSeq({loop->body});
+      ICHECK_EQ(body.size(), 1);
+      loop.CopyOnWrite()->body = std::move(body[0]);
+      in_loop_body_ = old;
+      return loop;
+    }
+    Stmt result = StmtExprMutator::VisitStmt_(loop.get());
+    in_loop_body_ = old;
+    return result;
+  }
+
+  Array<Stmt> RewriteSeq(const Array<Stmt> &input) {
     Array<Stmt> seq;
-    for (const Stmt &s : op->seq) {
+    for (const Stmt &s : input) {
       seq.push_back(VisitStmt(s));
+    }
+
+    struct SeqInfo {
+      bool contains_aiu{false};
+      bool is_container{false};
+      bool is_async_scope{false};
+      int new_group_count{0};
+    };
+    std::vector<SeqInfo> infos;
+    infos.reserve(seq.size());
+    for (const Stmt &stmt : seq) {
+      infos.push_back(
+          {ContainsAIULoad(stmt), IsAIUContainer(stmt), IsAsyncScope(stmt)});
     }
 
     // Left-to-right scan: track pending commit groups in FIFO order.
@@ -179,13 +292,16 @@ public:
     // needed groups have completed while allowing newer ones to stay in-flight.
     std::vector<bool> needs_commit(seq.size(), false);
     std::vector<int> needs_wait(seq.size(), -1);
+    auto record_wait = [&](int i, int wait_count) {
+      if (needs_wait[i] < 0 || wait_count < needs_wait[i]) {
+        needs_wait[i] = wait_count;
+      }
+    };
     std::vector<PendingGroup> pending_groups;
     bool has_any_aiu = false;
 
     for (int i = 0; i < static_cast<int>(seq.size()); ++i) {
-      bool is_container = seq[i].as<ForNode>() ||
-                          seq[i].as<SBlockRealizeNode>() ||
-                          seq[i].as<SBlockNode>();
+      SeqInfo &info = infos[i];
       // An explicit standalone wait-all also retires tracked groups. Do not
       // apply this to a whole container: it can issue new groups after a wait.
       if (IsWaitAll(seq[i])) {
@@ -198,7 +314,7 @@ public:
         // drains the incoming groups first. Keep backedge analysis separate.
         int newest_needed = -1;
         for (int g = 0; g < static_cast<int>(pending_groups.size()); ++g) {
-          if (CheckIncomingGroup(seq[i], pending_groups[g].dst_vars) ==
+          if (CheckIncomingGroup(seq[i], pending_groups[g]) ==
               IncomingState::kConflict) {
             newest_needed = g;
           }
@@ -208,9 +324,7 @@ public:
               (wait_all_ || HasUnknownCount(pending_groups))
                   ? 0
                   : static_cast<int>(pending_groups.size()) - newest_needed - 1;
-          if (needs_wait[i] < 0 || wait_count < needs_wait[i]) {
-            needs_wait[i] = wait_count;
-          }
+          record_wait(i, wait_count);
           if (wait_count == 0) {
             pending_groups.clear();
           } else {
@@ -219,34 +333,36 @@ public:
           }
         }
       }
-      if (is_container && ContainsAIULoad(seq[i])) {
+      if (info.is_container && info.contains_aiu) {
         // Incoming coverage and outgoing work are different generations.
         // A wait in the loop body can retire the former and then issue the
         // latter. Carry that outgoing may-state to subsequent consumers.
         PendingGroup outgoing;
         outgoing.unknown_count = true;
         for (const auto &group : pending_groups) {
-          outgoing.dst_vars.insert(group.dst_vars.begin(),
-                                   group.dst_vars.end());
+          outgoing.MergeDestinations(group);
         }
-        CollectOutgoing(seq[i], &outgoing.dst_vars);
+        CollectOutgoing(seq[i], &outgoing);
         pending_groups.clear();
-        if (!outgoing.dst_vars.empty()) {
+        if (outgoing.HasDestination()) {
           pending_groups.push_back(std::move(outgoing));
         }
-        has_any_aiu |= ContainsAIULoad(seq[i]);
+        has_any_aiu = true;
       }
-      if (ContainsAIULoad(seq[i]) && !is_container && !IsAsyncScope(seq[i])) {
+      if (info.contains_aiu && !info.is_container && !info.is_async_scope) {
         has_any_aiu = true;
         if (!ContainsCommitScope(seq[i])) {
           needs_commit[i] = true;
         }
+        int previous_group_count = static_cast<int>(pending_groups.size());
         CollectAIUDstGroups(seq[i], &pending_groups);
+        info.new_group_count =
+            static_cast<int>(pending_groups.size()) - previous_group_count;
       }
     }
 
     if (!has_any_aiu) {
-      return SeqStmt(seq);
+      return seq;
     }
 
     // Wrap-around for loop-carried dependencies: pending groups at loop tail
@@ -255,31 +371,39 @@ public:
     // iteration: at runtime the async queue contains both the carried-over
     // groups (oldest) and the freshly committed groups, so wait<N> must reflect
     // the total.
-    if (!pending_groups.empty() && in_for_body_) {
+    if (!pending_groups.empty() && in_loop_body_) {
       int new_commits_before = 0;
       bool unknown_count = HasUnknownCount(pending_groups);
+      std::vector<bool> covered(pending_groups.size(), false);
       for (int i = 0; i < static_cast<int>(seq.size()); ++i) {
-        int newest_needed = FindNewestUsedGroup(seq[i], pending_groups);
+        const SeqInfo &info = infos[i];
+        int newest_needed = -1;
+        for (int g = 0; g < static_cast<int>(pending_groups.size()); ++g) {
+          if (!covered[g] && CheckIncomingGroup(seq[i], pending_groups[g]) ==
+                                 IncomingState::kConflict) {
+            newest_needed = g;
+          }
+        }
         if (newest_needed >= 0) {
           int wait_count = (wait_all_ || unknown_count)
                                ? 0
                                : static_cast<int>(pending_groups.size()) -
                                      newest_needed - 1 + new_commits_before;
-          if (needs_wait[i] < 0 || wait_count < needs_wait[i]) {
-            needs_wait[i] = wait_count;
+          record_wait(i, wait_count);
+          for (int g = 0; g <= newest_needed; ++g) {
+            covered[g] = true;
           }
-          break;
+          if (needs_wait[i] == 0) {
+            std::fill(covered.begin(), covered.end(), true);
+          }
         }
-        if ((seq[i].as<ForNode>() || seq[i].as<SBlockRealizeNode>() ||
-             seq[i].as<SBlockNode>()) &&
-            ContainsAIULoad(seq[i])) {
+        if (info.is_container && info.contains_aiu) {
           unknown_count = true;
         }
         // Count commit groups emitted before this point in the iteration.
-        if (!wait_all_ && ContainsAIULoad(seq[i]) && !seq[i].as<ForNode>() &&
-            !seq[i].as<SBlockRealizeNode>() && !seq[i].as<SBlockNode>() &&
-            !IsAsyncScope(seq[i])) {
-          new_commits_before += CountAIUGroups(seq[i]);
+        if (!wait_all_ && info.contains_aiu && !info.is_container &&
+            !info.is_async_scope) {
+          new_commits_before += info.new_group_count;
         }
       }
     }
@@ -297,29 +421,31 @@ public:
       new_seq.push_back(s);
     }
 
-    return SeqStmt(std::move(new_seq));
+    return new_seq;
   }
 
 private:
   const bool wait_all_;
-  bool in_for_body_ = false;
+  AIUPointerAliasMap pointer_aliases_;
+  bool in_loop_body_ = false;
+
+  bool IsAIUContainer(const Stmt &stmt) const {
+    return stmt.as<ForNode>() || stmt.as<WhileNode>() ||
+           stmt.as<SBlockRealizeNode>() || stmt.as<SBlockNode>();
+  }
 
   bool HasUnknownCount(const std::vector<PendingGroup> &groups) const {
-    for (const auto &group : groups) {
-      if (group.unknown_count) {
-        return true;
-      }
-    }
-    return false;
+    return std::any_of(
+        groups.begin(), groups.end(),
+        [](const PendingGroup &group) { return group.unknown_count; });
   }
 
   // May-pending destinations at a container exit. Only a proven wait-all
   // kills state; branch outputs are unioned. This summary deliberately does
   // not pretend a loop/branch batch is one runtime commit group.
-  void CollectOutgoing(const Stmt &stmt,
-                       std::unordered_set<const VarNode *> *pending) {
+  void CollectOutgoing(const Stmt &stmt, PendingGroup *pending) {
     if (IsWaitAll(stmt)) {
-      pending->clear();
+      pending->ClearDestinations();
       return;
     }
     if (const auto *seq = stmt.as<SeqStmtNode>()) {
@@ -329,12 +455,12 @@ private:
       return;
     }
     if (const auto *branch = stmt.as<IfThenElseNode>()) {
-      auto other = *pending;
+      PendingGroup other = *pending;
       CollectOutgoing(branch->then_case, pending);
       if (branch->else_case.defined()) {
         CollectOutgoing(branch->else_case.value(), &other);
       }
-      pending->insert(other.begin(), other.end());
+      pending->MergeDestinations(other);
       return;
     }
     if (const auto *loop = stmt.as<ForNode>()) {
@@ -342,29 +468,35 @@ private:
       if (extent && *extent <= 0) {
         return;
       }
-      auto incoming = *pending;
+      PendingGroup incoming = *pending;
       CollectOutgoing(loop->body, pending);
       // This kill-all/gen transfer reaches a fixed point after one iteration.
       // A dynamic loop can also execute zero times and retain incoming work.
       if (!extent) {
-        pending->insert(incoming.begin(), incoming.end());
+        pending->MergeDestinations(incoming);
       }
       return;
     }
+    if (const auto *loop = stmt.as<WhileNode>()) {
+      PendingGroup incoming = *pending;
+      CollectOutgoing(loop->body, pending);
+      pending->MergeDestinations(incoming);
+      return;
+    }
     if (const auto *block = stmt.as<SBlockRealizeNode>()) {
-      auto skipped = *pending;
+      PendingGroup skipped = *pending;
       CollectOutgoing(block->block, pending);
       if (!is_one(block->predicate)) {
-        pending->insert(skipped.begin(), skipped.end());
+        pending->MergeDestinations(skipped);
       }
       return;
     }
     if (const auto *block = stmt.as<SBlockNode>()) {
       if (block->init.defined()) {
-        auto skipped = *pending;
+        PendingGroup skipped = *pending;
         CollectOutgoing(block->init.value(), pending);
         // Reduction initialization need not execute on every realization.
-        pending->insert(skipped.begin(), skipped.end());
+        pending->MergeDestinations(skipped);
       }
       CollectOutgoing(block->body, pending);
       return;
@@ -373,16 +505,10 @@ private:
       if (attr->attr_key == s_tir::attr::async_scope) {
         return;
       }
-      if (attr->attr_key == s_tir::attr::async_wait_queue_scope &&
-          is_zero(attr->value)) {
-        const auto *count = attr->body.as<AttrStmtNode>();
-        if (count &&
-            count->attr_key == s_tir::attr::async_wait_inflight_count &&
-            is_zero(count->value)) {
-          pending->clear();
-          CollectOutgoing(count->body, pending);
-          return;
-        }
+      if (const auto *wait_all = MatchWaitAllScope(stmt)) {
+        pending->ClearDestinations();
+        CollectOutgoing(wait_all->body, pending);
+        return;
       }
       if (attr->attr_key == s_tir::attr::async_commit_queue_scope) {
         CollectOutgoing(attr->body, pending);
@@ -393,7 +519,7 @@ private:
     std::vector<PendingGroup> groups;
     CollectAIUDstGroups(stmt, &groups);
     for (const auto &group : groups) {
-      pending->insert(group.dst_vars.begin(), group.dst_vars.end());
+      pending->MergeDestinations(group);
     }
   }
 
@@ -410,12 +536,11 @@ private:
   // issued inside it. Once a wait-all executes, those incoming groups are done.
   // Unrecognized constructs stay conservative; in particular pipeline-owned
   // scopes are opaque and wait<N> is not a proof of incoming-group completion.
-  IncomingState
-  CheckIncomingGroup(const Stmt &stmt,
-                     const std::unordered_set<const VarNode *> &vars) const {
+  IncomingState CheckIncomingGroup(const Stmt &stmt,
+                                   const PendingGroup &group) const {
     if (const auto *seq = stmt.as<SeqStmtNode>()) {
       for (const Stmt &child : seq->seq) {
-        auto state = CheckIncomingGroup(child, vars);
+        auto state = CheckIncomingGroup(child, group);
         if (state != IncomingState::kPending) {
           return state;
         }
@@ -423,13 +548,13 @@ private:
       return IncomingState::kPending;
     }
     if (const auto *branch = stmt.as<IfThenElseNode>()) {
-      if (UsesAnyVar(branch->condition, vars)) {
+      if (UsesAnyVar(branch->condition, group)) {
         return IncomingState::kConflict;
       }
-      auto then_state = CheckIncomingGroup(branch->then_case, vars);
+      auto then_state = CheckIncomingGroup(branch->then_case, group);
       auto else_state =
           branch->else_case.defined()
-              ? CheckIncomingGroup(branch->else_case.value(), vars)
+              ? CheckIncomingGroup(branch->else_case.value(), group)
               : IncomingState::kPending;
       if (then_state == IncomingState::kConflict ||
           else_state == IncomingState::kConflict) {
@@ -441,10 +566,10 @@ private:
                  : IncomingState::kPending;
     }
     if (const auto *loop = stmt.as<ForNode>()) {
-      if (UsesAnyVar(loop->min, vars) || UsesAnyVar(loop->extent, vars)) {
+      if (UsesAnyVar(loop->min, group) || UsesAnyVar(loop->extent, group)) {
         return IncomingState::kConflict;
       }
-      auto state = CheckIncomingGroup(loop->body, vars);
+      auto state = CheckIncomingGroup(loop->body, group);
       const auto *extent = loop->extent.as<IntImmNode>();
       // A wait in a possibly zero-trip loop cannot protect a later statement.
       if (state == IncomingState::kDrained && !(extent && extent->value > 0)) {
@@ -452,48 +577,104 @@ private:
       }
       return state;
     }
+    if (const auto *loop = stmt.as<WhileNode>()) {
+      if (UsesAnyVar(loop->condition, group)) {
+        return IncomingState::kConflict;
+      }
+      auto state = CheckIncomingGroup(loop->body, group);
+      return state == IncomingState::kDrained ? IncomingState::kPending : state;
+    }
     if (const auto *attr = stmt.as<AttrStmtNode>()) {
-      if (attr->attr_key == s_tir::attr::async_wait_queue_scope &&
-          is_zero(attr->value)) {
-        const auto *count = attr->body.as<AttrStmtNode>();
-        if (count &&
-            count->attr_key == s_tir::attr::async_wait_inflight_count &&
-            is_zero(count->value)) {
-          return IncomingState::kDrained;
+      if (MatchWaitAllScope(stmt)) {
+        return IncomingState::kDrained;
+      }
+      if (attr->attr_key == s_tir::attr::async_commit_queue_scope) {
+        return CheckIncomingGroup(attr->body, group);
+      }
+      if (attr->attr_key != s_tir::attr::async_scope &&
+          CheckIncomingGroup(attr->body, group) == IncomingState::kConflict) {
+        return IncomingState::kConflict;
+      }
+    }
+    if (const auto *realize = stmt.as<SBlockRealizeNode>()) {
+      if (UsesAnyVar(realize->predicate, group) ||
+          CheckIncomingGroup(realize->block, group) ==
+              IncomingState::kConflict) {
+        return IncomingState::kConflict;
+      }
+      for (const PrimExpr &value : realize->iter_values) {
+        if (UsesAnyVar(value, group)) {
+          return IncomingState::kConflict;
         }
       }
-      // These scopes execute their body unconditionally. Do not generalize
-      // this to arbitrary attributes or pipeline-owned async_scope regions.
-      if (attr->attr_key == s_tir::attr::async_commit_queue_scope) {
-        return CheckIncomingGroup(attr->body, vars);
+      return IncomingState::kPending;
+    }
+    if (const auto *block = stmt.as<SBlockNode>()) {
+      if (block->init.defined() &&
+          CheckIncomingGroup(block->init.value(), group) ==
+              IncomingState::kConflict) {
+        return IncomingState::kConflict;
       }
+      return CheckIncomingGroup(block->body, group) == IncomingState::kConflict
+                 ? IncomingState::kConflict
+                 : IncomingState::kPending;
     }
     if (IsWaitAll(stmt)) {
       return IncomingState::kDrained;
     }
-    return UsesAnyVar(stmt, vars) ? IncomingState::kConflict
-                                  : IncomingState::kPending;
-  }
-
-  /*!
-   * \brief Find the newest (highest-index) pending group whose dst vars
-   * are referenced by the given statement. Returns -1 if none match.
-   */
-  int FindNewestUsedGroup(const Stmt &stmt,
-                          const std::vector<PendingGroup> &groups) const {
-    int newest = -1;
-    for (int g = 0; g < static_cast<int>(groups.size()); ++g) {
-      if (UsesAnyVar(stmt, groups[g].dst_vars)) {
-        newest = g;
+    if (const auto *eval = stmt.as<EvaluateNode>()) {
+      const auto *call = eval->value.as<CallNode>();
+      // Synchronous releases may let other threads consume pending
+      // destinations.
+      if (call && (call->op.same_as(builtin::tvm_storage_sync()) ||
+                   call->op.same_as(builtin::ptx_arrive_barrier()) ||
+                   call->op.same_as(tl::named_barrier_arrive()) ||
+                   call->op.same_as(tl::ptx_arrive_cluster_barrier()) ||
+                   call->op.same_as(builtin::ptx_arrive_barrier_expect_tx()))) {
+        return IncomingState::kConflict;
       }
     }
-    return newest;
+    return UsesAnyVar(stmt, group) ? IncomingState::kConflict
+                                   : IncomingState::kPending;
   }
 
-  int CountAIUGroups(const Stmt &stmt) {
-    std::vector<PendingGroup> groups;
-    CollectAIUDstGroups(stmt, &groups);
-    return static_cast<int>(groups.size());
+  struct ResolvedAIUDestination {
+    const VarNode *data = nullptr;
+    bool unknown = false;
+  };
+
+  ResolvedAIUDestination ResolveAIUDestination(PrimExpr destination) const {
+    std::unordered_set<const VarNode *> visited;
+    while (true) {
+      if (const auto *let = destination.as<LetNode>()) {
+        destination = let->body;
+        continue;
+      }
+      const auto *var = destination.as<VarNode>();
+      if (var == nullptr) {
+        break;
+      }
+      if (!visited.insert(var).second) {
+        return {nullptr, true};
+      }
+      auto it = pointer_aliases_.find(var);
+      if (it == pointer_aliases_.end()) {
+        break;
+      }
+      if (!it->second.defined()) {
+        return {nullptr, true};
+      }
+      destination = it->second;
+    }
+    if (const auto *access = destination.as<CallNode>()) {
+      if (access->op.same_as(builtin::tvm_access_ptr()) &&
+          access->args.size() > 1) {
+        if (const auto *var = access->args[1].as<VarNode>()) {
+          return {var, false};
+        }
+      }
+    }
+    return {nullptr, true};
   }
 
   /*!
@@ -513,12 +694,12 @@ private:
       }
       PendingGroup batch;
       for (const auto &group : then_groups) {
-        batch.dst_vars.insert(group.dst_vars.begin(), group.dst_vars.end());
+        batch.MergeDestinations(group);
       }
       for (const auto &group : else_groups) {
-        batch.dst_vars.insert(group.dst_vars.begin(), group.dst_vars.end());
+        batch.MergeDestinations(group);
       }
-      if (!batch.dst_vars.empty()) {
+      if (batch.HasDestination()) {
         groups->push_back(std::move(batch));
       }
       return;
@@ -538,10 +719,9 @@ private:
       if (attr->attr_key == s_tir::attr::async_commit_queue_scope) {
         PendingGroup group;
         for (const auto &body_group : body_groups) {
-          group.dst_vars.insert(body_group.dst_vars.begin(),
-                                body_group.dst_vars.end());
+          group.MergeDestinations(body_group);
         }
-        if (!group.dst_vars.empty()) {
+        if (group.HasDestination()) {
           groups->push_back(std::move(group));
         }
       } else {
@@ -550,22 +730,19 @@ private:
       return;
     }
     for (const Call &call : CompilerAIULoadCollector().Collect(stmt)) {
+      PendingGroup group;
       if (!call->args.empty()) {
-        PendingGroup group;
-        PrimExpr dst = call->args[0];
-        // tvm_access_ptr(type, buffer_data, offset, extent, mask).
-        if (auto *access_call = dst.as<CallNode>()) {
-          if (access_call->op.same_as(builtin::tvm_access_ptr()) &&
-              access_call->args.size() > 1) {
-            if (auto *var = access_call->args[1].as<VarNode>()) {
-              group.dst_vars.insert(var);
-            }
-          }
+        ResolvedAIUDestination destination =
+            ResolveAIUDestination(call->args[0]);
+        if (destination.data != nullptr) {
+          group.dst_vars.insert(destination.data);
+        } else {
+          group.unknown_destination = true;
         }
-        if (!group.dst_vars.empty()) {
-          groups->push_back(std::move(group));
-        }
+      } else {
+        group.unknown_destination = true;
       }
+      groups->push_back(std::move(group));
     }
   }
 
@@ -573,18 +750,20 @@ private:
    * \brief Check if a statement uses any buffer whose data Var is in the set.
    * Checks BufferLoad, BufferStore, and tvm_access_ptr references.
    */
-  bool UsesAnyVar(const ObjectRef &stmt,
-                  const std::unordered_set<const VarNode *> &vars) const {
+  bool UsesAnyVar(const ObjectRef &stmt, const PendingGroup &group) const {
+    if (group.unknown_destination) {
+      return true;
+    }
     bool found = false;
     PostOrderVisit(stmt, [&](const ObjectRef &node) {
       if (found)
         return;
       if (auto *load = node.as<BufferLoadNode>()) {
-        if (vars.count(load->buffer->data.get())) {
+        if (group.dst_vars.count(load->buffer->data.get())) {
           found = true;
         }
       } else if (auto *store = node.as<BufferStoreNode>()) {
-        if (vars.count(store->buffer->data.get())) {
+        if (group.dst_vars.count(store->buffer->data.get())) {
           found = true;
         }
       } else if (auto *call = node.as<CallNode>()) {
@@ -592,9 +771,18 @@ private:
         if (call->op.same_as(builtin::tvm_access_ptr()) &&
             call->args.size() > 1) {
           if (auto *var = call->args[1].as<VarNode>()) {
-            if (vars.count(var)) {
+            if (group.dst_vars.count(var)) {
               found = true;
             }
+          }
+        }
+      } else if (auto *var = node.as<VarNode>()) {
+        if (pointer_aliases_.count(var)) {
+          ResolvedAIUDestination destination =
+              ResolveAIUDestination(GetRef<Var>(var));
+          if (destination.unknown || (destination.data != nullptr &&
+                                      group.dst_vars.count(destination.data))) {
+            found = true;
           }
         }
       }
@@ -639,7 +827,10 @@ tvm::transform::Pass InjectAIUSyncBarrier() {
     bool wait_all = !CompilerAIULoadCollector(/*conditional_only=*/true)
                          .Collect(n->body)
                          .empty();
-    n->body = AIUSyncBarrierInjector(wait_all)(n->body);
+    AIUPointerAliasMap pointer_aliases =
+        AIUPointerAliasCollector::Collect(n->body);
+    n->body =
+        AIUSyncBarrierInjector(wait_all, std::move(pointer_aliases))(n->body);
     // Only lower annotations to Call nodes when this pass actually inserted
     // commit scopes (stage=0 path). For stage>0, InjectSoftwarePipeline already
     // lowered its own annotations internally.
