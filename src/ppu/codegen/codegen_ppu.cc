@@ -2793,6 +2793,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
                     "(vmem.prefetch.b32.kp1); no separate uniform L1 path.";
     print_extern_call_stmt("tl::prefetch_l1<true>", 0, 0);
   } else if (op->op.same_as(builtin::create_barriers())) {
+    need_barrier_h_ = true;
     this->PrintIndent();
     int barrier_count = Downcast<IntImm>(op->args[0])->value;
     auto mbarrier_storage_name = mbarrier_name_ + "_mem";
@@ -2803,6 +2804,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     this->stream << "auto " << mbarrier_name_ << " = reinterpret_cast<"
                  << mbarrier_dtype_ << "*>(" << mbarrier_storage_name << ");\n";
   } else if (op->op.same_as(builtin::ptx_arrive_barrier())) {
+    need_barrier_h_ = true;
     ICHECK_EQ(op->args.size(), 1);
     this->PrintIndent();
     auto mbarrier_obj = this->PrintExpr(op->args[0]);
@@ -2817,6 +2819,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     }
     this->stream << mbarrier_obj << ".arrive(" << cta_id << ");\n";
   } else if (op->op.same_as(builtin::ptx_init_barrier_thread_count())) {
+    need_barrier_h_ = true;
     ICHECK_EQ(op->args.size(), 2);
     this->PrintIndent();
     auto mbarrier_obj = this->PrintExpr(op->args[0]);
@@ -2850,11 +2853,17 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
   } else if (op->op.same_as(tl::ptx_cp_async_barrier_noinc())) {
     need_barrier_h_ = true;
     print_extern_call_stmt("tl::mbarrier_cp_async_arrive_noinc");
-  } else if (op->op.same_as(tl::mbarrier_expect_tx()) ||
-             op->op.same_as(tl::mbarrier_wait_parity())) {
+  } else if (op->op.same_as(tl::mbarrier_expect_tx())) {
     LOG(FATAL)
         << "PPU only supports ppu0010/ppu0015; hardware mbarrier operations "
            "require ppu0015+ TMA/mbarrier support.";
+  } else if (op->op.same_as(tl::mbarrier_wait_parity())) {
+    need_barrier_h_ = true;
+    ICHECK_EQ(op->args.size(), 2);
+    this->PrintIndent();
+    auto mbarrier_obj = this->PrintExpr(op->args[0]);
+    auto phase = this->PrintExpr(op->args[1]);
+    this->stream << mbarrier_obj << ".wait(" << phase << ");\n";
   } else if (op->op.same_as(tl::no_set_max_nreg())) {
     return;
   } else if (op->op.same_as(tl::tma_load()) ||
@@ -4713,6 +4722,7 @@ void CodeGenTileLangPPU::VisitStmt_(const AllocBufferNode *op) {
     if (scope == "shared") {
       stream << ' ' << vid << '[' << constant_size << "];\n";
     } else if (scope == "shared.barrier" || scope == "shared.cluster_barrier") {
+      need_barrier_h_ = true;
       auto v_id_mem = vid + "_mem";
       stream << ' ' << v_id_mem << "[" << constant_size << "];\n";
       PrintIndent();
