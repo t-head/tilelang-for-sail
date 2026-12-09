@@ -529,6 +529,11 @@ jobs:
           # NAS roots are read-only by cluster-run policy; the result root is
           # outside the run working directory -> explicit rw declaration.
           host_volumes: /wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:/mnt/wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:rw
+          # Keep the pre-migration memory budget. The shared Action now defaults to
+          # 100Gi per 810E card (1600Gi whole-node cap / 16 cards), which OOM-kills the
+          # flash-attn source build in this job; it previously received 112Gi.
+          container_options: |
+            memory: "${{ matrix.board == 'ZW-M890P' && '256Gi' || '112Gi' }}"
           extra_env: BOARD_TYPE=${{ matrix.board }}
           timeout_minutes: 300
           command: |
