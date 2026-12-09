@@ -290,7 +290,9 @@ jobs:
           nproc_per_node: 1
           node_selector: "board-type=ZW-M890P"
           namespace: ppu-sched
-          host_volumes: /wl_nas:/mnt/wl_nas
+          # NAS roots are read-only by cluster-run policy; the build-matrix result and state roots are
+          # outside the run working directory -> explicit rw declaration.
+          host_volumes: /wl_nas/devops/tilelang-build-matrix:/mnt/wl_nas/devops/tilelang-build-matrix:rw
           timeout_minutes: 300
           cleanup_policy: on_success
           command: |
