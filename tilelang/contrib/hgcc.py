@@ -224,7 +224,27 @@ def compile_ppu(
         if verbose:
             print("PPU compile command:", " ".join(cmd))
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_get_compile_timeout_seconds())
+        timeout = _get_compile_timeout_seconds()
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            # subprocess.run already killed the child on timeout; mirror
+            # nvcc.compile_cuda's report so JIT diagnostics carry the same context.
+            msg = (
+                f"HGCC compilation timed out after {timeout} seconds.\n"
+                f"Command: {' '.join(cmd)}\n"
+                f"Source: {tmp_src.name}\n"
+                f"Target: {hgbin_path}\n"
+            )
+            parts = []
+            for stream in (exc.output, exc.stderr):
+                if not stream:
+                    continue
+                parts.append(stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream)
+            captured = "\n".join(part.rstrip("\n") for part in parts if part)
+            if captured:
+                msg += f"Output:\n{captured}\n"
+            raise RuntimeError(msg) from exc
         if proc.returncode != 0:
             raise RuntimeError(f"hgcc compilation failed:\n{proc.stderr}\n{proc.stdout}\nCommand: {' '.join(cmd)}\n{code}")
 

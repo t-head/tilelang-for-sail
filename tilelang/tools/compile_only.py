@@ -4,9 +4,10 @@ Usage::
 
     python3 -I -m tilelang.tools.compile_only --output_file out.s example.py
 
-The default target is ``c`` (CPU C). CUDA is optional::
+The default target is ``c`` (CPU C). CUDA and PPU are optional::
 
     python3 -I -m tilelang.tools.compile_only --target cuda --output_file out.s example.py
+    python3 -I -m tilelang.tools.compile_only --target ppu --output_file out.s example.py
 
 Programmatic API::
 
@@ -31,15 +32,19 @@ __all__ = [
     "cuda_codegen_available",
     "discover_prim_func",
     "load_example",
+    "ppu_codegen_available",
     "resolve_target",
 ]
 
 # D3: explicit CPU C. Never "auto". Bare "cuda" still runs the CUDA normalizer
 # (torch.cuda probe); pin an arch so optional --target cuda does not device-detect.
+# Same for "ppu": pin the baseline arch so compile-only never probes the SDK.
 DEFAULT_TARGET = "c"
 _PINNED_CUDA_TARGET: dict[str, str] = {"kind": "cuda", "arch": "sm_80"}
+_PINNED_PPU_TARGET: dict[str, str] = {"kind": "ppu", "arch": "ppu_10"}
 _ERROR_PREFIX = "tilelang compile-only error"
 _CUDA_FFI_MISSING = "CUDA codegen FFI missing (e.g. macOS Metal wheel); use default --target c"
+_PPU_FFI_MISSING = "PPU codegen FFI missing (wheel built without PPU support); use default --target c"
 
 
 def cuda_codegen_available() -> bool:
@@ -48,6 +53,16 @@ def cuda_codegen_available() -> bool:
         from tilelang.cuda import _ffi_api
 
         return hasattr(_ffi_api, "AnnotateDeviceBoundTmaCopies")
+    except Exception:
+        return False
+
+
+def ppu_codegen_available() -> bool:
+    """Return whether this wheel can lower PPU (``tl.ppu.transform.LowerLDGSTG``)."""
+    try:
+        from tilelang.ppu import _ffi_api
+
+        return hasattr(_ffi_api, "LowerLDGSTG")
     except Exception:
         return False
 
@@ -78,6 +93,11 @@ def _is_cuda_target(target: object) -> bool:
     return _target_kind_name(target) == "cuda"
 
 
+def _is_ppu_target(target: object) -> bool:
+    """Return whether ``target`` parses to the ``ppu`` kind, in any input form."""
+    return _target_kind_name(target) == "ppu"
+
+
 def _parse_cuda_cli_options(target: str) -> dict[str, str]:
     """Turn ``cuda -arch=sm_90`` into a TVM JSON-style dict (CLI form is gone)."""
     parts = target.split()
@@ -90,19 +110,32 @@ def _parse_cuda_cli_options(target: str) -> dict[str, str]:
     return spec
 
 
+def _parse_ppu_cli_options(target: str) -> dict[str, str]:
+    """Turn ``ppu -arch=ppu_15`` into a TVM JSON-style dict (CLI form is gone)."""
+    parts = target.split()
+    spec = {"kind": "ppu"}
+    for part in parts[1:]:
+        if not part.startswith("-") or "=" not in part[1:]:
+            raise ValueError('PPU target options must look like -arch=ppu_15, or use JSON {"kind": "ppu", "arch": "ppu_15"}')
+        key, value = part[1:].split("=", 1)
+        spec[key] = value
+    return spec
+
+
 def resolve_target(target: str) -> str | dict[str, str]:
     """Map a CLI/library target string to an explicit lower() target.
 
     Parameters
     ----------
     target : str
-        User-facing target. ``auto`` is rejected. ``cuda`` is pinned to sm_80.
-        Option-bearing CUDA strings (``cuda -arch=sm_90`` or JSON) keep their arch.
+        User-facing target. ``auto`` is rejected. ``cuda`` is pinned to sm_80,
+        ``ppu`` to ppu_10. Option-bearing CUDA/PPU strings (``cuda -arch=sm_90``,
+        ``ppu -arch=ppu_15`` or JSON) keep their arch.
 
     Returns
     -------
     str or dict
-        A TVM target string, or a CUDA target dict.
+        A TVM target string, or a CUDA/PPU target dict.
     """
     normalized = target.strip()
     key = normalized.lower()
@@ -110,6 +143,8 @@ def resolve_target(target: str) -> str | dict[str, str]:
         raise ValueError("target must be explicit; do not use auto")
     if key == "cuda":
         return dict(_PINNED_CUDA_TARGET)
+    if key == "ppu":
+        return dict(_PINNED_PPU_TARGET)
     if normalized.startswith("{"):
         try:
             parsed = json.loads(normalized)
@@ -122,9 +157,13 @@ def resolve_target(target: str) -> str | dict[str, str]:
             raise ValueError("target must be explicit; do not use auto")
         if kind == "cuda" and "arch" not in parsed:
             return {**_PINNED_CUDA_TARGET, **parsed}
+        if kind == "ppu" and "arch" not in parsed:
+            return {**_PINNED_PPU_TARGET, **parsed}
         return parsed
     if _target_kind_name(normalized) == "cuda":
         return _parse_cuda_cli_options(normalized)
+    if _target_kind_name(normalized) == "ppu":
+        return _parse_ppu_cli_options(normalized)
     return normalized
 
 
@@ -198,6 +237,9 @@ def compile_kernel_source(func, target: str | dict[str, str] = DEFAULT_TARGET) -
     # of leaking AttributeError from AnnotateDeviceBoundTmaCopies.
     if _is_cuda_target(target) and not cuda_codegen_available():
         raise RuntimeError(_CUDA_FFI_MISSING)
+    # Optional PPU: wheels built without PPU support lack the transform FFI.
+    if _is_ppu_target(target) and not ppu_codegen_available():
+        raise RuntimeError(_PPU_FFI_MISSING)
     # Match JITKernel._compile_artifact: LayoutInference reads Target.current().
     resolved = target if isinstance(target, Target) else Target(target)
     with tilelang.transform.PassContext(opt_level=3, config=_pass_context_config()), resolved:
@@ -232,7 +274,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target",
         default=DEFAULT_TARGET,
-        help="Explicit target (default: c). CUDA is optional: --target cuda",
+        help="Explicit target (default: c). CUDA/PPU are optional: --target cuda / --target ppu",
     )
     return parser
 

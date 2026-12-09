@@ -1,12 +1,12 @@
 """Interactive pass browser: render the SBlock structure tree after every CUDA
-lowering pass as a single self-contained HTML file.
+or PPU lowering pass as a single self-contained HTML file.
 
 Left pane is the ordered pass list (click to select). Right pane shows the
 structure tree for the selected pass, with lines added by that pass highlighted
 green and lines it removed shown ghosted red — so switching between passes makes
 "what this pass changed" obvious.
 
-The canonical CUDA prologue runs under a ``PassInstrument`` from ``core.py``;
+The canonical CUDA/PPU prologue runs under a ``PassInstrument`` from ``core.py``;
 this file converts its before/after snapshots into line diffs and emits HTML.
 
 Run with::
@@ -149,7 +149,7 @@ def _diff_rows(prev: list[str], cur: list[str]) -> list[dict]:
 
 
 def build_pass_data(path: str, factory: str | None, target: str, kwargs: dict[str, object], source: str) -> tuple[str, list[dict]]:
-    """Observe the real CUDA prologue, capturing a tree + diff for each pass.
+    """Observe the real CUDA/PPU prologue, capturing a tree + diff for each pass.
 
     Returns (kernel_name, stages) where each stage is:
         {name, flag, rows}
@@ -171,8 +171,15 @@ def build_pass_data(path: str, factory: str | None, target: str, kwargs: dict[st
     name, kernel = next(iter(kernels.items()))
     func = M.kernel_to_tir(kernel, **kwargs)
     mod, resolved_target = M.build_module(func, target=target)
-    if resolved_target.kind.name != "cuda":
-        raise ValueError(f"Pass Visualizer currently supports only CUDA targets, got {resolved_target.kind.name!r}.")
+    if resolved_target.kind.name == "cuda":
+        prologue = CUDAPassPipelineBodyPrologue
+    elif resolved_target.kind.name == "ppu":
+        # Lazy import so CUDA-only installations never load the PPU pipeline.
+        from tilelang.ppu.pipeline import PPUPassPipelineBodyPrologue
+
+        prologue = PPUPassPipelineBodyPrologue
+    else:
+        raise ValueError(f"Pass Visualizer currently supports only CUDA and PPU targets, got {resolved_target.kind.name!r}.")
 
     # Match JIT compilation's pass-config precedence: PrimFunc-level configs
     # first, then explicit @tilelang.jit configs. Normalize enum keys before
@@ -204,7 +211,7 @@ def build_pass_data(path: str, factory: str | None, target: str, kwargs: dict[st
             ),
             resolved_target,
         ):
-            mod = CUDAPassPipelineBodyPrologue(mod, resolved_target)
+            mod = prologue(mod, resolved_target)
 
     instrument = visualizer_tool.instrument
     assert instrument is not None
@@ -458,10 +465,10 @@ def _write_outputs(name: str, stages: list[dict], html_path: str) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build an interactive HTML CUDA-pass browser for a TileLang kernel.")
+    parser = argparse.ArgumentParser(description="Build an interactive HTML CUDA/PPU-pass browser for a TileLang kernel.")
     parser.add_argument("path", help="Path to a Python file containing a @tilelang.jit kernel.")
     parser.add_argument("--factory", default=None, help="Name of the kernel to analyze (default: first discovered).")
-    parser.add_argument("--target", default="auto", help="CUDA compilation target (default: auto).")
+    parser.add_argument("--target", default="auto", help="Compilation target, cuda or ppu (default: auto).")
     parser.add_argument(
         "--set",
         dest="kwargs",

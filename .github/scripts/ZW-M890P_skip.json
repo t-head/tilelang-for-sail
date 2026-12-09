@@ -1731,7 +1731,7 @@
     "file_path": "testing/python/jit/test_tilelang_jit_diagnostics.py",
     "test_filter": "test_jit_compile_reports_timeout_for_hanging_nvcc",
     "extra_args": [],
-    "reason": "ProducerConsumerWarpSpecialized is unavailable on PPU backend"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/jit/test_ppu_jit_hgcc_timeout.py::test_jit_compile_reports_timeout_for_hanging_hgcc (@requires_ppu); this upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/jit/test_tilelang_jit_diagnostics.py",
@@ -5667,19 +5667,19 @@
     "file_path": "testing/python/debug/test_pass_visualizer.py",
     "test_filter": "test_build_pass_data_and_emit",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/debug/test_ppu_pass_visualizer_build_pass_data.py (@requires_ppu); this upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/debug/test_pass_visualizer.py",
     "test_filter": "test_build_pass_data_observes_canonical_prologue",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/debug/test_ppu_pass_visualizer_build_pass_data.py (@requires_ppu); this upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/debug/test_pass_visualizer.py",
     "test_filter": "test_build_pass_data_respects_jit_pass_configs",
     "extra_args": [],
-    "reason": "Run-time support for CUDA not present"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/debug/test_ppu_pass_visualizer_build_pass_data.py (@requires_ppu); this upstream copy stays skipped for its CUDA gate"
   },
   {
     "file_path": "testing/python/debug/test_pass_visualizer.py",
@@ -14589,13 +14589,13 @@
     "file_path": "testing/python/tools/test_tilelang_tools_compile_only.py",
     "test_filter": "test_compile_kernel_source_optional_cuda",
     "extra_args": [],
-    "reason": "CUDA codegen FFI missing (e.g. macOS Metal wheel)"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/tools/test_ppu_tools_compile_only.py; this upstream copy stays skipped because CUDA codegen FFI is absent on PPU-only builds"
   },
   {
     "file_path": "testing/python/tools/test_tilelang_tools_compile_only.py",
     "test_filter": "test_compile_only_cli_optional_cuda_target",
     "extra_args": [],
-    "reason": "CUDA codegen FFI missing (e.g. macOS Metal wheel)"
+    "reason": "Covered by the PPU-specific test testing/python/ppu/tools/test_ppu_tools_compile_only.py; this upstream copy stays skipped because CUDA codegen FFI is absent on PPU-only builds"
   },
   {
     "file_path": "testing/python/transform/test_tilelang_codegen_line_directives.py",
