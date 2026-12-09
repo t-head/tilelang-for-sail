@@ -626,7 +626,9 @@ jobs:
           nproc_per_node: 1
           node_selector: "board-type=${{ matrix.board }}"
           namespace: ppu-sched
-          host_volumes: /nas_aisw:/nas_aisw,/wl_nas:/mnt/wl_nas
+          # NAS roots are read-only by cluster-run policy; the result root is
+          # outside the run working directory -> explicit rw declaration.
+          host_volumes: /wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:/mnt/wl_nas/devops/tilelang-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.board }}:rw
           extra_env: BOARD_TYPE=${{ matrix.board }}
           timeout_minutes: 300
           command: |
