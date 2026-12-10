@@ -1090,6 +1090,16 @@ def main(argv: list[str] | None = None) -> int:
         "norm",
         "seer_attention",
         "topk",
+        "blocksparse_gemm",
+        "flash_decoding",
+        "fusedmoe",
+        "gemm_fp8",
+        "deepseek_mla",
+        "hadamard_transform",
+        "dequantize_gemm",
+        "grouped_gemm",
+        "deepseek_v32",
+        "gemm_sp",
     ]
     EXAMPLE_PREFIX = "examples"
 
