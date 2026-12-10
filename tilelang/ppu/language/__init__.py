@@ -37,6 +37,7 @@ from tilelang.language.builtin import (  # noqa: F401
     sts64,
 )
 from tilelang.ppu.intrinsics import get_swizzle_layout, make_mma_swizzle_layout  # noqa: F401
+from tilelang.cuda.language.math import fma, fmul  # noqa: F401
 
 # The PPU dialect shadows a handful of common constructs with versions that
 # expose PPU's knobs as typed keywords: T.copy (disable_tma, eviction_policy,
@@ -98,6 +99,8 @@ _PPU_API_ALL = (
     "gemm",
     "gemm_blockscaled",
     "disable_warp_group_reg_alloc",
+    "fma",
+    "fmul",
     "get_lane_idx",
     "get_swizzle_layout",
     "get_warp_group_idx",
