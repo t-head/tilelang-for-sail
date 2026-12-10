@@ -601,7 +601,7 @@ def test_reduce_local_packed_correctness(op):
     torch.testing.assert_close(B[0], _ref(A.reshape(1, 8), op)[0], atol=1e-1, rtol=1e-1)
 
 
-def _make_split_segment_reduce(op, lane_width, batch=1):
+def _make_split_segment_reduce(op, lane_width, batch=1, dtype=T.float32):
     def layout(i, j):
         if lane_width == 4:
             thread = i // 32 * 64 + j // 32 * 32 + i % 8 * 4 + j % 4
@@ -612,16 +612,25 @@ def _make_split_segment_reduce(op, lane_width, batch=1):
         return thread, index
 
     @T.prim_func
-    def main(A: T.Tensor((64, 64), T.float32), B: T.Tensor((64,), T.float32)):
+    def main(A: T.Tensor((64, 64), dtype), B: T.Tensor((64,), dtype)):
         with T.Kernel(1, threads=128):
-            src = T.alloc_fragment((64, 64), T.float32)
-            dst = T.alloc_fragment((64,), T.float32)
+            src = T.alloc_fragment((64, 64), dtype)
+            dst = T.alloc_fragment((64,), dtype)
             T.annotate_layout({src: T.Fragment((64, 64), forward_fn=layout)})
             T.copy(A, src)
             _reduce_op(T, op, src, dst, dim=1, batch=batch)
             T.copy(dst, B)
 
     return main
+
+
+@tilelang.testing.requires_cuda(support_required="compile-only")
+def test_sm80_batch_reduce_allocates_all_thread_step_pack_buffers():
+    target = tvm.target.Target({"kind": "cuda", "arch": "sm_80"})
+    with target:
+        artifact = tilelang.lower(_make_split_segment_reduce("sum", 4, batch=4, dtype=T.float16), target=target)
+    assert artifact.kernel_source.count("run_batch") >= 2
+    assert artifact.kernel_source.count("uint1 dst_pack") >= 2
 
 
 @tilelang.testing.requires_ppu

@@ -31,6 +31,7 @@ from tilelang.jit.adapter.utils import match_declare_kernel, pythonic_expr, pars
 PREDEF_HOST_FUNC_PY = '''
 import ctypes
 import os
+import threading
 
 
 def _load_hg_driver():
@@ -74,10 +75,40 @@ def _load_hg_driver():
         ctypes.c_void_p,
     ]
     _lib.hgLaunchKernel.restype = ctypes.c_int
+    _lib.hgDeviceGet.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    _lib.hgDeviceGet.restype = ctypes.c_int
+    _lib.hgDevicePrimaryCtxRetain.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    _lib.hgDevicePrimaryCtxRetain.restype = ctypes.c_int
+    _lib.hgCtxSetCurrent.argtypes = [ctypes.c_void_p]
+    _lib.hgCtxSetCurrent.restype = ctypes.c_int
     return _lib
 
 
 _hg = _load_hg_driver()
+_hg_primary_contexts = {{}}
+_hg_context_lock = threading.Lock()
+
+
+def _ensure_hg_device(device_id):
+    if device_id is None:
+        device_id = 0
+    device_id = int(device_id)
+    with _hg_context_lock:
+        ctx = _hg_primary_contexts.get(device_id)
+        if ctx is None:
+            dev = ctypes.c_int(device_id)
+            res = _hg.hgDeviceGet(ctypes.byref(dev), device_id)
+            if res != 0:
+                raise RuntimeError(f"hgDeviceGet({{device_id}}) failed: HGresult={{res}}")
+            ctx = ctypes.c_void_p()
+            res = _hg.hgDevicePrimaryCtxRetain(ctypes.byref(ctx), dev)
+            if res != 0:
+                raise RuntimeError(f"hgDevicePrimaryCtxRetain({{device_id}}) failed: HGresult={{res}}")
+            _hg_primary_contexts[device_id] = ctx
+        res = _hg.hgCtxSetCurrent(ctx)
+        if res != 0:
+            raise RuntimeError(f"hgCtxSetCurrent({{device_id}}) failed: HGresult={{res}}")
+
 
 _function_names = {}
 
@@ -220,13 +251,14 @@ class TLHgrtcSourceWrapper(TLCUDASourceWrapper):
             if dyn_sym not in [arg["name"] for arg in function_args]:
                 function_args.append({"name": dyn_sym, "type": self._lookup_type(dyn_sym_dtype)})
 
+        function_args.append({"name": "ppu_device=0", "type": "int"})
         function_args.append(self.get_stream_type())
 
         # Format the function arguments for declaration
         def_args = ", ".join([f"{arg['name']}" for arg in function_args])
 
         # Collect kernel launch metadata, then generate the launch code
-        kernel_launch_code = """"""
+        kernel_launch_code = "    _ensure_hg_device(ppu_device)\n"
         for function_name, function_info in function_informations.items():
             block_info = function_info["block_info"]
             grid_info = function_info["grid_info"]

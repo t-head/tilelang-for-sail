@@ -98,11 +98,7 @@ def normalize_target_for_execution(target: Target, execution_backend: str | None
 
 def auto_detect_target() -> TargetInput:
     errors: list[str] = []
-    ordered_specs = sorted(
-        _TARGET_DETECTORS.values(),
-        key=lambda spec: 0 if spec.name == "ppu" else 1,
-    )
-    for spec in ordered_specs:
+    for spec in _TARGET_DETECTORS.values():
         try:
             detected = spec.detect()
         except Exception as err:
