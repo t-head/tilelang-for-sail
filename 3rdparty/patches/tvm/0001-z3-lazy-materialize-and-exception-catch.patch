@@ -1,0 +1,916 @@
+diff --git a/include/tvm/arith/analyzer.h b/include/tvm/arith/analyzer.h
+index 070fb9f41..6195575e7 100644
+--- a/include/tvm/arith/analyzer.h
++++ b/include/tvm/arith/analyzer.h
+@@ -636,6 +636,22 @@ class IntSetAnalyzer {
+   Impl* impl_;
+ };
+ 
++/*!
++ * \brief Enter a thread-local Z3 context scope.
++ *
++ * Deprecated no-op. Every materialized Z3 solver owns a private context,
++ * which subsumes the per-compilation isolation these scopes provided; kept
++ * only until the remaining downstream call sites are removed.
++ */
++TVM_DLL void EnterZ3ContextScope();
++
++/*!
++ * \brief Exit the current thread-local Z3 context scope.
++ *
++ * Deprecated no-op, see EnterZ3ContextScope.
++ */
++TVM_DLL void ExitZ3ContextScope();
++
+ class Z3Prover {
+  public:
+   /*!
+diff --git a/src/arith/analyzer.cc b/src/arith/analyzer.cc
+index 826f51cec..cd9cc57e8 100644
+--- a/src/arith/analyzer.cc
++++ b/src/arith/analyzer.cc
+@@ -541,6 +541,10 @@ TVM_FFI_STATIC_INIT_BLOCK() {
+     auto self = std::make_shared<Analyzer>();
+     *ret = BuildAnalyzerFactory(self);
+   });
++  refl::GlobalDef().def_packed("arith.EnterZ3ContextScope",
++                               [](ffi::PackedArgs, ffi::Any*) { EnterZ3ContextScope(); });
++  refl::GlobalDef().def_packed("arith.ExitZ3ContextScope",
++                               [](ffi::PackedArgs, ffi::Any*) { ExitZ3ContextScope(); });
+ }
+ 
+ }  // namespace arith
+diff --git a/src/target/z3/z3_prover_off.cc b/src/target/z3/z3_prover_off.cc
+index 8a869ba33..c9925a516 100644
+--- a/src/target/z3/z3_prover_off.cc
++++ b/src/target/z3/z3_prover_off.cc
+@@ -1,11 +1,28 @@
++/*
++ * Licensed to the Apache Software Foundation (ASF) under one
++ * or more contributor license agreements.  See the NOTICE file
++ * distributed with this work for additional information
++ * regarding copyright ownership.  The ASF licenses this file
++ * to you under the Apache License, Version 2.0 (the
++ * "License"); you may not use this file except in compliance
++ * with the License.  You may obtain a copy of the License at
++ *
++ *   http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing,
++ * software distributed under the License is distributed on an
++ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++ * KIND, either express or implied.  See the License for the
++ * specific language governing permissions and limitations
++ * under the License.
++ */
++
+ #include <tvm/arith/analyzer.h>
+ #include <tvm/tirx/expr.h>
+ #include <tvm/tirx/op.h>
+ 
+ #include "tvm/ffi/string.h"
+ #include "tvm/ir/expr.h"
+-#include "tvm/tir/analysis.h"
+-#include "tvm/arith/analyzer.h"
+ 
+ namespace tvm::arith {
+ 
+@@ -14,6 +31,9 @@ using namespace ffi;
+ 
+ class Z3Prover::Impl {};
+ 
++void EnterZ3ContextScope() {}
++void ExitZ3ContextScope() {}
++
+ TVM_DLL bool Z3Prover::CanProve(const PrimExpr & expr) { return false; }
+ TVM_DLL void Z3Prover::Bind(const Var& var, const Range& new_range, bool allow_override) {}
+ TVM_DLL void Z3Prover::Bind(const Var& var, const PrimExpr& expr, bool allow_override) {}
+diff --git a/src/target/z3/z3_prover_on.cc b/src/target/z3/z3_prover_on.cc
+index fdc94b778..a5a9bec56 100644
+--- a/src/target/z3/z3_prover_on.cc
++++ b/src/target/z3/z3_prover_on.cc
+@@ -1,26 +1,48 @@
++/*
++ * Licensed to the Apache Software Foundation (ASF) under one
++ * or more contributor license agreements.  See the NOTICE file
++ * distributed with this work for additional information
++ * regarding copyright ownership.  The ASF licenses this file
++ * to you under the Apache License, Version 2.0 (the
++ * "License"); you may not use this file except in compliance
++ * with the License.  You may obtain a copy of the License at
++ *
++ *   http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing,
++ * software distributed under the License is distributed on an
++ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++ * KIND, either express or implied.  See the License for the
++ * specific language governing permissions and limitations
++ * under the License.
++ */
++
+ #include <tvm/arith/analyzer.h>
++#include <tvm/ffi/extra/structural_equal.h>
++#include <tvm/ffi/extra/structural_hash.h>
+ #include <tvm/runtime/logging.h>
++#include <tvm/tirx/analysis.h>
++#include <tvm/tirx/builtin.h>
+ #include <tvm/tirx/expr.h>
++#include <tvm/tirx/expr_functor.h>
+ #include <tvm/tirx/op.h>
+-#include <tvm/tirx/builtin.h>
+-#include "z3++.h"
++#include <tvm/tirx/op_attr_types.h>
+ 
++#include <algorithm>
+ #include <map>
++#include <memory>
++#include <optional>
+ #include <sstream>
+ #include <string>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "tvm/ffi/cast.h"
+ #include "tvm/ffi/object.h"
+ #include "tvm/ffi/string.h"
+ #include "tvm/ir/expr.h"
+-#include <tvm/ffi/extra/structural_equal.h>
+-#include <tvm/ffi/extra/structural_hash.h>
+ #include "tvm/runtime/data_type.h"
+-#include <tvm/tirx/analysis.h>
+-#include <tvm/tirx/expr_functor.h>
+-#include "tvm/arith/analyzer.h"
+-#include <tvm/tirx/op_attr_types.h>
++#include "z3++.h"
+ 
+ namespace tvm::arith {
+ 
+@@ -61,7 +83,17 @@ struct Namespace {
+   }
+ };
+ 
+-} // namespace
++}  // namespace
++
++// Deprecated no-ops, kept only for downstream callers of
++// arith.EnterZ3ContextScope / arith.ExitZ3ContextScope (Z3ContextScope in
++// Python). Shared per-compile z3 contexts are gone: every materialized
++// solver owns a private context (see Z3Prover::Impl::Materialize), which
++// subsumes the per-compile isolation these scopes provided. Remove together
++// with the remaining call sites.
++void EnterZ3ContextScope() {}
++
++void ExitZ3ContextScope() {}
+ 
+ class Z3Prover::Impl : ExprFunctor<z3::expr(const PrimExpr &)> {
+ public:
+@@ -69,17 +101,51 @@ public:
+   using Self = Z3Prover::Impl;
+ 
+   Analyzer* analyzer;
+-  /// @brief Z3 context, a shared ptr, because tilelang want to copy the Analyzer
+-  // We use a thread_local static Z3 context so all analyzers within the same thread
+-  // can share a common context, because Z3 initialization is slow on some CPUs
+-  // (e.g., AMD EPYC 7502 32-Core). Using thread_local ensures thread safety.
+-  inline static thread_local std::shared_ptr<z3::context> ctx { new z3::context() };
++  /// @brief Z3 context owning every handle of this prover.
++  // Null until the solver materializes; Materialize creates a context
++  // private to this prover, which clones of a materialized prover then
++  // share (shared_ptr) so their copied handles stay valid.
++  std::shared_ptr<z3::context> ctx;
+ 
+   /// @brief Z3 solver instance
+-  z3::solver solver {*ctx};
++  std::optional<z3::solver> solver;
++
++  /// @brief Memoized PrimExpr -> slot in z3_pool_. Holds no z3 handles, so
++  /// its pointer-hashed bucket order cannot affect z3 object lifetime.
++  std::unordered_map<PrimExpr, size_t, StructuralHash, ExprDeepEqual> memo_;
++
++  /// @brief Slots owning the memoized z3 handles, plus a free-slot stack.
++  /// Handles are created and released only at fixed points of the execution
++  /// path (never in hash-bucket order), so Z3's ast-id recycling -- and thus
++  /// solver behavior under rlimit -- stays deterministic across processes.
++  std::vector<std::optional<z3::expr>> z3_pool_;
++  std::vector<size_t> free_slots_;
++
++  void MemoPut(const PrimExpr &e, const z3::expr &ex) {
++    auto [it, inserted] = memo_.emplace(e, 0);
++    if (!inserted) return;  // already memoized: keep the existing entry
++    if (free_slots_.empty()) {
++      it->second = z3_pool_.size();
++      z3_pool_.emplace_back(ex);
++    } else {
++      it->second = free_slots_.back();
++      free_slots_.pop_back();
++      z3_pool_[it->second] = ex;
++    }
++  }
+ 
+-  /// @brief Memorize pure expressions
+-  std::unordered_map<PrimExpr, z3::expr, StructuralHash, ExprDeepEqual> memo_;
++  void MemoErase(const PrimExpr &e) {
++    auto it = memo_.find(e);
++    if (it == memo_.end()) return;
++    z3_pool_[it->second].reset();
++    free_slots_.push_back(it->second);
++    memo_.erase(it);
++  }
++
++  const z3::expr* MemoGet(const PrimExpr &e) const {
++    auto it = memo_.find(e);
++    return it == memo_.end() ? nullptr : &*z3_pool_[it->second];
++  }
+ 
+   bool is_assume = false;
+ 
+@@ -94,17 +160,25 @@ public:
+ 
+   /// @brief Create a z3 solver with custom options
+   static z3::solver CreateSolver(z3::context & ctx) {
+-    z3::solver solver(ctx);
++    z3::solver result(ctx);
+     // here we disable model generation to speed up the solving process
+-    solver.set("model", false);
++    result.set("model", false);
+     // ensure determinstic behavior
+-    solver.set("random_seed", (unsigned)42);
+-    return solver;
++    result.set("random_seed", (unsigned)42);
++    return result;
+   }
+ 
+-  Impl(Analyzer * parent): analyzer(parent) {
++  Impl(Analyzer* parent)
++      : analyzer(parent) {
++    // The solver (and its context) is created lazily (see Materialize).
++    // Analyzers are constructed in large numbers as cheap scratch objects,
++    // and only a tiny fraction ever reaches the Z3 fallback of CanProve;
++    // creating the solver (and translating every Bind into z3 constraints)
++    // eagerly made every Analyzer pay Z3's initialization cost up front.
++    // Until the first operation that actually needs the solver,
++    // Bind/EnterConstraint only journal their arguments into scope_stack_.
+     scope_stack_.push_back({});
+-    solver = CreateSolver(*ctx);
++    scope_side_effects_.push_back({});
+     // default timeout 5ms
+     // Z3's implementation of timeout, when setting timeout T ms, it will stop at T - 1 ms
+     // SetTimeoutMs(5);
+@@ -112,8 +186,56 @@ public:
+     SetRLimit(1e4);
+   }
+ 
++  /// @brief Create the solver on first use and replay the recorded journal.
++  ///
++  /// The live scope_stack_ (which also feeds the SMTLIB2 debug output) holds
++  /// exactly the binds and constraints an eagerly-built solver would carry:
++  /// binds append to the innermost scope and scopes pop LIFO, so walking the
++  /// scopes front-to-back replays the surviving entries in the order they
++  /// were recorded. Entries from scopes that already exited were popped
++  /// together with their scope and are correctly absent. The replay performs
++  /// the same MemoPut/solver->add sequence the eager path would have done
++  /// for these entries, so CanProve answers are unchanged.
++  void Materialize() {
++    if (solver) return;
++    // The solver gets its own context: verdicts under the deterministic
++    // rlimit budget depend on the context's accumulated AST state (ids feed
++    // the search heuristics), so sharing a context couples every solver's
++    // borderline answers to whichever analyzers happened to be created
++    // before it. A private context makes each analyzer's answers a pure
++    // function of its own journal and query history. Unmaterialized provers
++    // hold no context (and no z3 state) at all.
++    ctx = std::make_shared<z3::context>();
++    solver.emplace(CreateSolver(*ctx));
++    if (timeout_ms != UINT_MAX) {
++      solver->set("timeout", timeout_ms);
++    }
++    if (rlimit != UINT_MAX) {
++      solver->set("rlimit", rlimit);
++    }
++    TVM_FFI_ICHECK_EQ(scope_side_effects_.size(), scope_stack_.size());
++    for (size_t si = 0; si < scope_stack_.size(); ++si) {
++      for (const Scope& s : scope_stack_[si]) {
++        switch (s.kind) {
++          case Scope::BindValue:
++            ApplyBindValue(s.var, s.value);
++            break;
++          case Scope::BindRange:
++            ApplyBindRange(s.var, s.min, s.extent);
++            break;
++          case Scope::Constraint:
++            ApplyConstraint(s.constraint, s.is_assume, si);
++            break;
++        }
++      }
++    }
++  }
++
+   /// @brief Create a Free z3 expression from PrimExprNode
+   z3::expr Create(const PrimExprNode *op) {
++    // Expression translation only happens with a live solver: every public
++    // entry point that can reach a visitor materializes first.
++    TVM_FFI_ICHECK(solver.has_value());
+     auto ref = ffi::GetRef<PrimExpr>(op);
+     auto dtype = op->dtype;
+     std::string name = ns.GetNewName(ref);
+@@ -124,11 +246,11 @@ public:
+     else {
+       z3::expr e = ctx->int_const(name.c_str());
+       if(dtype.is_uint() && dtype.bits() == 64) {
+-        solver.add(ctx->int_val(0) <= e && e <= ctx->int_val((uint64_t)UINT64_MAX));
++        solver->add(ctx->int_val(0) <= e && e <= ctx->int_val((uint64_t)UINT64_MAX));
+       } else {
+         auto min_val = Downcast<IntImm>(min_value(dtype))->value;
+         auto max_val = Downcast<IntImm>(max_value(dtype))->value;
+-        solver.add(ctx->int_val(min_val) <= e && e <= ctx->int_val(max_val));
++        solver->add(ctx->int_val(min_val) <= e && e <= ctx->int_val(max_val));
+       }
+       return e;
+     }
+@@ -145,38 +267,97 @@ public:
+     PrimExpr min;
+     PrimExpr extent;
+     PrimExpr constraint;
++    /// Assume-mode constraints keep the free variables they introduce
++    /// memoized for the lifetime of their scope; recorded so a deferred
++    /// replay reproduces the same memo behavior.
++    bool is_assume = false;
+   };
+ 
+   /// @brief scope_stack memorizes existing constraint and bindings
+   ///        to generate SMTLIB2 representation with comments
+   std::vector<std::vector<Scope>> scope_stack_;
+ 
++  /// @brief Per-scope memoized side-effect exprs (parallel to scope_stack_).
++  /// An assume-mode constraint keeps the free variables it introduces in the
++  /// memo until its scope exits; the exit callback erases whatever this
++  /// stack's top holds, which stays correct whether the constraint was
++  /// translated when it was entered or later, during a deferred replay.
++  std::vector<std::vector<PrimExpr>> scope_side_effects_;
++
+   /// @brief Enter a constraint scope
+   std::function<void()> EnterConstraint(const PrimExpr& constraint, bool is_assume=false) {
++    if (!IsValidDType(constraint->dtype)) return nullptr;
+     scope_stack_.push_back({});
+-    scope_stack_.back().push_back(Scope{Scope::Constraint, Var(), PrimExpr(), PrimExpr(), PrimExpr(), constraint});
+-    solver.push();
+-    this->is_assume = is_assume;
+-    solver.add(VisitBool(constraint));
+-    this->is_assume = false;
++    scope_stack_.back().push_back(Scope{Scope::Constraint, Var(), PrimExpr(), PrimExpr(), PrimExpr(), constraint, is_assume});
++    scope_side_effects_.push_back({});
++    if (solver) {
++      // ApplyConstraint runs z3 push()/add(), which can throw resource
++      // exceptions (see CanProve). It balances the solver stack itself and
++      // rethrows; here we roll back the journaled scope and return a no-op
++      // recovery function so the caller does not pop a level that was never
++      // pushed. The constraint stays out of the z3 view, which weakens
++      // CanProve conservatively, the same direction as a disabled prover.
++      try {
++        ApplyConstraint(constraint, is_assume, scope_side_effects_.size() - 1);
++      } catch (z3::exception const& e) {
++        scope_stack_.pop_back();
++        scope_side_effects_.pop_back();
++        side_effect_exprs_.clear();
++        LOG(INFO) << "Z3Prover::EnterConstraint: z3 api exception swallowed, "
++                     "skipping constraint scope: "
++                  << e.msg();
++        return []() {};
++      }
++    }
++    // Exit callback: scopes leave LIFO, so the stack tops are this scope's.
++    // If the solver materialized while the scope was live, the replay pushed
++    // a frame for it (and recorded any assume-kept side effects), so the pop
++    // and the memo erasure below stay balanced either way.
++    return [this]() {
++      if (solver) {
++        try { solver->pop(); } catch (...) {}
++      }
++      for (const auto& expr : scope_side_effects_.back()) {
++        MemoErase(expr);
++      }
++      scope_side_effects_.pop_back();
++      scope_stack_.pop_back();
++    };
++  }
++
++  /// @brief Translate a constraint into the solver (push + assert). Assume
++  /// mode keeps introduced free vars memoized for the scope's lifetime by
++  /// parking them in scope_side_effects_[scope_index].
++  void ApplyConstraint(const PrimExpr& constraint, bool is_assume, size_t scope_index) {
++    // solver->push()/add() run z3 simplify/internalize and can throw the same
++    // resource exceptions as solver->check() (see CanProve). Keep the solver
++    // stack balanced on failure: pop only if the push itself succeeded, then
++    // rethrow so the caller (EnterConstraint or the Materialize replay) can
++    // roll back its journal state.
++    bool pushed = false;
++    try {
++      solver->push();
++      pushed = true;
++      this->is_assume = is_assume;
++      solver->add(VisitBool(constraint));
++      this->is_assume = false;
++    } catch (z3::exception const&) {
++      this->is_assume = false;
++      if (pushed) {
++        try { solver->pop(); } catch (...) {}
++      }
++      side_effect_exprs_.clear();
++      throw;
++    }
+     auto side_effect_exprs = std::move(side_effect_exprs_);
+     side_effect_exprs_.clear();
+     if(is_assume) {
+-      return [this, side_effect_exprs]() {
+-        solver.pop();
+-        for (const auto& expr : side_effect_exprs) {
+-          memo_.erase(expr);
+-        }
+-        scope_stack_.pop_back();
+-      };
++      auto& keep = scope_side_effects_[scope_index];
++      keep.insert(keep.end(), side_effect_exprs.begin(), side_effect_exprs.end());
+     } else {
+       for(const auto & expr: side_effect_exprs) {
+-        memo_.erase(expr);
++        MemoErase(expr);
+       }
+-      return [this]() {
+-        solver.pop();
+-        scope_stack_.pop_back();
+-      };
+     }
+   }
+ 
+@@ -225,17 +406,39 @@ public:
+ 
+   /// @brief Check if the expression can be proved
+   bool CanProve(const PrimExpr &expr) {
+-    if (CheckTrivilBadCases(expr)) return false;
+     if (!IsValidDType(expr->dtype)) return false;
+-    z3::expr_vector constr(*ctx);
+-    constr.push_back(!ConvertBool(expr));
+-    auto result = solver.check(constr);
+-    constr.pop_back();
+-    return result == z3::unsat;
++    // Z3 can throw recoverable resource exceptions (e.g. nlsat "max. memory
++    // exceeded" when the process-wide Z3 allocation counter crosses its limit,
++    // see upstream issue Z3Prover/z3#7822). Swallow them and conservatively
++    // report the expression as unprovable, which is the same fallback semantics
++    // as an rlimit timeout, so compilation continues unharmed. This also covers
++    // Materialize(): a failed journal replay leaves a partial (weaker) solver,
++    // which only makes proofs more conservative.
++    try {
++      // The trivial-bad-case check below consults the memo (IsFreeNode), so
++      // the journal must be replayed first for it to see the bound vars.
++      Materialize();
++      if (CheckTrivilBadCases(expr)) return false;
++      z3::expr_vector constr(*ctx);
++      constr.push_back(!ConvertBool(expr));
++      auto result = solver->check(constr);
++      constr.pop_back();
++      return result == z3::unsat;
++    } catch (z3::exception const& e) {
++      LOG(INFO) << "Z3Prover::CanProve: z3 exception swallowed, returning unprovable: "
++                << e.msg();
++      return false;
++    }
+   }
+ 
+   /// @brief Binded
+   /// @brief Bind a variable to a value or a range
++  /// A bind journaled inside a live constraint scope is dropped with that
++  /// scope. The eager path differed only cosmetically: it kept the var's
++  /// memo translation after the scope's solver frame (and with it the
++  /// var's range asserts) was popped, leaving an unconstrained placeholder
++  /// -- observably the same as translating the var as a fresh free
++  /// variable on demand, which is what a later query on the journal does.
+   void Bind(const Var & var, const PrimExpr & value, bool allow_override = false) {
+     if (!IsValidDType(var->dtype)) return;
+     scope_stack_.back().push_back(Scope{
+@@ -243,9 +446,28 @@ public:
+       var,
+       value
+     });
++    if (!solver) return;  // journaled; translated when the solver materializes
++    // ConvertInt hits z3 (Create()/add()) and can throw resource exceptions.
++    // Swallow them and leave the var unbound: free-variable semantics is
++    // conservative for CanProve. Roll back the journal entry added for this
++    // binding; partial memo_ entries are valid z3 exprs and are kept.
++    try {
++      ApplyBindValue(var, value);
++    } catch (z3::exception const& e) {
++      if (!scope_stack_.back().empty()) {
++        scope_stack_.back().pop_back();
++      }
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::Bind(value): z3 api exception swallowed, "
++                   "leaving var unbound: "
++                << e.msg();
++    }
++  }
++
++  void ApplyBindValue(const Var & var, const PrimExpr & value) {
+     // we add the binding whenever the value is pure,
+     // because non-pure parts are handling by creating free variables in VisitExpr
+-    memo_.emplace(var, ConvertInt(value));
++    MemoPut(var, ConvertInt(value));
+   }
+ 
+   /// @brief Bind a variable to a range
+@@ -258,68 +480,114 @@ public:
+       range->min,
+       range->extent
+     });
++    if (!solver) return;  // journaled; translated when the solver materializes
++    // Create()/add() can throw z3 resource exceptions (see EnterConstraint).
++    // Swallow them and leave the var an unbound free variable, rolling back
++    // the journal entry added for this binding.
++    try {
++      ApplyBindRange(var, range->min, range->extent);
++    } catch (z3::exception const& e) {
++      if (!scope_stack_.back().empty()) {
++        scope_stack_.back().pop_back();
++      }
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::Bind(range): z3 api exception swallowed, "
++                   "leaving var unbound: "
++                << e.msg();
++    }
++  }
++
++  void ApplyBindRange(const Var & var, const PrimExpr & min, const PrimExpr & extent) {
+     // 1. Create a placeholder for the var, and save it in the memo
+     //    if the var is overrided later, we can just update the memo, and the old placeholder will be ignored
+     auto var_expr = Create(var.as<PrimExprNode>());
+-    memo_.emplace(var, var_expr);
++    MemoPut(var, var_expr);
+ 
+     // 2. Add constraint on the placeholder
+     //    when min_expr >= max_expr, the range is empty, which is under undefined behavior
+     //    instead of adding an unsat constraint, we just skip the range constraint to leave it a free var
+-    if(tirx::is_const_int(range->min) && tirx::is_const_int(range->min + range->extent)) {
+-      int64_t min_value = *tirx::as_const_int(range->min);
+-      int64_t max_value = *tirx::as_const_int(range->min + range->extent);
++    if(tirx::is_const_int(min) && tirx::is_const_int(min + extent)) {
++      int64_t min_value = *tirx::as_const_int(min);
++      int64_t max_value = *tirx::as_const_int(min + extent);
+       if(min_value < max_value) {
+-        solver.add(ctx->int_val(min_value) <= var_expr);
+-        solver.add(var_expr < ctx->int_val(max_value));
++        solver->add(ctx->int_val(min_value) <= var_expr);
++        solver->add(var_expr < ctx->int_val(max_value));
+       }
+     } else {
+-      solver.add(ConvertBool(range->extent <= 0 || (range->min <= var && var < range->min + range->extent)));
++      solver->add(ConvertBool(extent <= 0 ||
++                              (min <= var && var < min + extent)));
+     }
+   }
+ 
+   void CopyFrom(const Self & other_) {
+-    // 1. create a new solver
+-    //    because this->solver depends on this->ctx
+-    //    we need to deconstruct the old solver, and create a new one depending on other_.ctx
+-    solver = CreateSolver(*other_.ctx);
+-    // 2. copy the context
+-    //    the context is a shared_ptr, we can just copy the pointer
++    if (!other_.solver) {
++      // The source has not materialized: its entire Z3 state is the journal.
++      // Copy it and stay lazy; a later Materialize on this clone rebuilds
++      // the same solver state the source would have built.
++      solver.reset();
++      memo_.clear();
++      z3_pool_.clear();
++      free_slots_.clear();
++      ns = Namespace();
++      side_effect_exprs_.clear();
++      ctx = other_.ctx;
++      scope_stack_ = other_.scope_stack_;
++      scope_side_effects_.assign(scope_stack_.size(), {});
++      timeout_ms = other_.timeout_ms;
++      rlimit = other_.rlimit;
++      return;
++    }
++    // Z3 handles cannot move between contexts. Destroy every handle owned by
++    // this fresh clone before adopting the source Analyzer's context.
++    solver.reset();
++    memo_.clear();
++    z3_pool_.clear();
++    free_slots_.clear();
+     ctx = other_.ctx;
+-    // 3. copy other objects
++    solver.emplace(CreateSolver(*ctx));
++
++    // Copy other objects.
+     ns = other_.ns;
+-    for(auto & item: other_.memo_) {
+-      memo_.emplace(item.first, item.second);
+-    }
+-    for(auto a: other_.solver.assertions()) {
+-      solver.add(a);
++    // Replay live memo entries in slot order: deterministic, unlike the
++    // pointer-hashed iteration order of memo_ itself.
++    std::vector<std::pair<size_t, const PrimExpr*>> live;
++    live.reserve(other_.memo_.size());
++    for (auto &kv : other_.memo_) live.emplace_back(kv.second, &kv.first);
++    std::sort(live.begin(), live.end(),
++              [](auto &a, auto &b) { return a.first < b.first; });
++    for (auto &[idx, e] : live) MemoPut(*e, *other_.z3_pool_[idx]);
++    for (auto a : other_.solver->assertions()) {
++      solver->add(a);
+     }
+-    // 4. copy timeout options
+-    //    but other solver options are not copied
++    // Copy timeout options, but not other solver options.
+     SetTimeoutMs(other_.timeout_ms);
+     SetRLimit(other_.rlimit);
+-    // 5. copy the scope stack, which containing comments for SMTLIB2 generation
++    // Copy the scope stack, which contains comments for SMTLIB2 generation.
+     scope_stack_ = other_.scope_stack_;
++    scope_side_effects_ = other_.scope_side_effects_;
+   }
+ 
+   /// @brief Set timeout in milliseconds
+   void SetTimeoutMs(unsigned timeout_ms) {
+     this->timeout_ms = timeout_ms;
+-    solver.set("timeout", timeout_ms);
++    if (!solver) return;  // stored; applied when the solver materializes
++    solver->set("timeout", timeout_ms);
+   }
+ 
+   /// @brief Set max steps
+   void SetRLimit(unsigned rlimit) {
+     this->rlimit = rlimit;
+-    solver.set("rlimit", rlimit);
++    if (!solver) return;  // stored; applied when the solver materializes
++    solver->set("rlimit", rlimit);
+   }
+ 
+   /// @brief Get the SMTLIB2 representation of the current solver state
+   ffi::String GetSMTLIB2() {
++    Materialize();
+     std::stringstream ss;
+     ss << "(set-option :timeout " << timeout_ms << ")\n";
+     AddScopeDebugMsg(ss);
+-    ss <<  solver.to_smt2();
++    ss << solver->to_smt2();
+     return ss.str();
+   }
+ 
+@@ -344,46 +612,67 @@ public:
+ 
+   /// @brief Get the SMTLIB2 representation of the current solver state with additional expr trying to prove
+   ffi::String GetSMTLIB2(const PrimExpr & expr) {
++    Materialize();
+     std::stringstream ss;
+     ss << "(set-option :timeout " << timeout_ms << ")\n";
+     AddScopeDebugMsg(ss);
+     ss << "; Trying to prove: " << expr << "\n";
+-    solver.push();
+-    solver.add(!ConvertBool(expr));
+-    ss << solver.to_smt2();
+-    solver.pop();
++    solver->push();
++    solver->add(!ConvertBool(expr));
++    ss << solver->to_smt2();
++    solver->pop();
+     return ss.str();
+   }
+ 
+   /// @brief Get the statistics of the solver
+   ffi::String GetStats() {
++    Materialize();
+     std::stringstream ss;
+-    ss << solver.statistics();
++    ss << solver->statistics();
+     return ss.str();
+   }
+ 
+   ffi::String GetModel(const PrimExpr & expr) {
+-    solver.set("model", true);
+-    solver.push();
+-    solver.add(!ConvertBool(expr));
+-    auto result = solver.check();
+-    ffi::String model_str;
+-    if (result == z3::sat) {
+-      z3::model m = solver.get_model();
+-      std::map<std::string, z3::expr> model_map;
+-      for(unsigned i = 0; i < m.size(); i++) {
+-        z3::func_decl d = m[i];
+-        model_map.emplace(d.name().str(), m.get_const_interp(d));
++    // z3 resource exceptions (see CanProve) must not escape: restore the
++    // solver stack and the model flag, then return an empty string (the only
++    // caller uses it for a WARNING counterexample).
++    bool pushed = false;
++    try {
++      Materialize();
++      solver->set("model", true);
++      solver->push();
++      pushed = true;
++      solver->add(!ConvertBool(expr));
++      auto result = solver->check();
++      ffi::String model_str;
++      if (result == z3::sat) {
++        z3::model m = solver->get_model();
++        std::map<std::string, z3::expr> model_map;
++        for(unsigned i = 0; i < m.size(); i++) {
++          z3::func_decl d = m[i];
++          model_map.emplace(d.name().str(), m.get_const_interp(d));
++        }
++        std::stringstream ss;
++        for(const auto & [k, v]: model_map) {
++          ss << "  " << k << " = " << v << "\n";
++        }
++        model_str = ss.str();
++      }
++      solver->pop();
++      pushed = false;
++      solver->set("model", false);
++      return model_str;
++    } catch (z3::exception const& e) {
++      if (pushed) {
++        try { solver->pop(); } catch (...) {}
+       }
+-      std::stringstream ss;
+-      for(const auto & [k, v]: model_map) {
+-        ss << "  " << k << " = " << v << "\n";
++      if (solver) {
++        try { solver->set("model", false); } catch (...) {}
+       }
+-      model_str = ss.str();
++      LOG(INFO) << "Z3Prover::GetModel: z3 exception swallowed, returning empty model: "
++                << e.msg();
++      return ffi::String();
+     }
+-    solver.pop();
+-    solver.set("model", false);
+-    return model_str;
+   }
+ 
+   /*!
+@@ -404,46 +693,68 @@ public:
+       return -1;
+     }
+ 
+-    solver.set("model", true);
+-    solver.push();
+-
+-    // Convert the TVM variable to Z3 expression
+-    z3::expr z3_var = VisitInt(var);
+-
++    // z3 resource exceptions (see CanProve) must not escape: restore the
++    // solver stack and the model flag, then return -1, the documented
++    // "on error" value, the same conservative meaning as a disabled prover.
++    bool pushed = false;
+     int64_t count = 0;
+     std::vector<int64_t> found_values;
++    try {
++      Materialize();
++      solver->set("model", true);
++      solver->push();
++      pushed = true;
++
++      // Convert the TVM variable to Z3 expression
++      z3::expr z3_var = VisitInt(var);
++
++      while (count < max_count) {
++        auto result = solver->check();
++        if (result != z3::sat) {
++          break;  // No more solutions
++        }
+ 
+-    while (count < max_count) {
+-      auto result = solver.check();
+-      if (result != z3::sat) {
+-        break;  // No more solutions
+-      }
++        z3::model m = solver->get_model();
++        z3::expr val_expr = m.eval(z3_var, true);
+ 
+-      z3::model m = solver.get_model();
+-      z3::expr val_expr = m.eval(z3_var, true);
++        // Extract the integer value from Z3 expression
++        int64_t val;
++        if (val_expr.is_numeral()) {
++          val = val_expr.get_numeral_int64();
++        } else {
++          // If we can't get a concrete value, stop enumeration
++          break;
++        }
+ 
+-      // Extract the integer value from Z3 expression
+-      int64_t val;
+-      if (val_expr.is_numeral()) {
+-        val = val_expr.get_numeral_int64();
+-      } else {
+-        // If we can't get a concrete value, stop enumeration
+-        break;
+-      }
++        found_values.push_back(val);
++        count++;
+ 
+-      found_values.push_back(val);
+-      count++;
++        // Add blocking clause: var != val (exclude this solution)
++        solver->add(z3_var != ctx->int_val(val));
++      }
+ 
+-      // Add blocking clause: var != val (exclude this solution)
+-      solver.add(z3_var != ctx->int_val(val));
++      solver->pop();
++      pushed = false;
++      solver->set("model", false);
++    } catch (z3::exception const& e) {
++      if (pushed) {
++        try { solver->pop(); } catch (...) {}
++      }
++      if (solver) {
++        try { solver->set("model", false); } catch (...) {}
++      }
++      for (const auto& expr : side_effect_exprs_) {
++        MemoErase(expr);
++      }
++      side_effect_exprs_.clear();
++      LOG(INFO) << "Z3Prover::CountSatisfyingValues: z3 exception swallowed, returning -1: "
++                << e.msg();
++      return -1;
+     }
+ 
+-    solver.pop();
+-    solver.set("model", false);
+-
+     // Clear any side effects from visiting the variable
+     for (const auto& expr : side_effect_exprs_) {
+-      memo_.erase(expr);
++      MemoErase(expr);
+     }
+     side_effect_exprs_.clear();
+ 
+@@ -485,7 +796,7 @@ private:
+     this->is_assume = is_assume;
+     auto res = VisitBool(e);
+     for(auto & expr: side_effect_exprs_) {
+-      memo_.erase(expr);
++      MemoErase(expr);
+     }
+     side_effect_exprs_.clear();
+     this->is_assume = false;
+@@ -496,7 +807,7 @@ private:
+     this->is_assume = is_assume;
+     auto res = VisitInt(e);
+     for(auto & expr: side_effect_exprs_) {
+-      memo_.erase(expr);
++      MemoErase(expr);
+     }
+     side_effect_exprs_.clear();
+     this->is_assume = false;
+@@ -505,19 +816,19 @@ private:
+ 
+   /// @brief Visit expression with memoization
+   z3::expr VisitExpr(const PrimExpr & e) override {
+-    if(memo_.count(e)) {
+-      return memo_.at(e);
++    if (const z3::expr* hit = MemoGet(e)) {
++      return *hit;
+     }
+     auto res =  Base::VisitExpr(e);
+     auto side_effect = SideEffect(e);
+     if(side_effect <= CallEffectKind::kPure) {
+-      memo_.emplace(e, res);
++      MemoPut(e, res);
+     } else if(side_effect <= CallEffectKind::kReadState) {
+-      memo_.emplace(e, res);
++      MemoPut(e, res);
+       side_effect_exprs_.emplace_back(e);
+     } else {
+       if(is_assume) {
+-        memo_.emplace(e, res);
++        MemoPut(e, res);
+       }
+       side_effect_exprs_.emplace_back(e);
+     }
+@@ -572,7 +883,7 @@ private:
+ 
+   z3::expr VisitExpr_(const LetNode *op) override {
+     if (IsValidDType(op->var->dtype)) {
+-      memo_.emplace(op->var, VisitInt(op->value));
++      MemoPut(op->var, VisitInt(op->value));
+     }
+     return VisitExpr(op->body);
+   }
+@@ -700,11 +1011,11 @@ private:
+ 
+       // Add constraint that shift amount should be non-negative
+       // This is a common assumption in many programming languages
+-      solver.add(b_expr >= 0);
++      solver->add(b_expr >= 0);
+ 
+       // Also limit shift amount to avoid unrealistic large shifts
+       // We'll limit to 64 bits (reasonable for most use cases)
+-      solver.add(b_expr < 64);
++      solver->add(b_expr < 64);
+ 
+       unsigned bit_width = std::max(a.dtype().bits(), b.dtype().bits());
+       z3::expr a_bv = z3::int2bv(bit_width, a_expr);
