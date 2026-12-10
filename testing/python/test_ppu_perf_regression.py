@@ -989,10 +989,6 @@ class TestWorkflowYAML:
         owned_body = f"<!-- ppu-perf-regression-890p kind=comment request_order={owned_request_order} run_id=201 run_attempt=1 -->\nRunning"
 
         node = shutil.which("node")
-        electron_node = Path("/Applications/Qoder.app/Contents/MacOS/Qoder")
-        electron_mode = node is None and electron_node.is_file()
-        if electron_mode:
-            node = str(electron_node)
         runtime_prefix = ""
         if node is None:
             osascript = shutil.which("osascript")
@@ -1032,8 +1028,6 @@ class TestWorkflowYAML:
             harness_path.write_text(harness)
             command = [osascript, "-l", "JavaScript", str(harness_path)]
         runtime_env = dict(os.environ, **publisher_env)
-        if electron_mode:
-            runtime_env["ELECTRON_RUN_AS_NODE"] = "1"
         result = subprocess.run(command, capture_output=True, text=True, env=runtime_env, timeout=30)
         combined_output = f"{result.stdout}\n{result.stderr}"
         marker = "PUBLISHER_STATE="
@@ -1048,11 +1042,11 @@ class TestWorkflowYAML:
         # PyYAML parses bare 'on:' as boolean True key
         on = self.wf.get("on") or self.wf.get(True)
         assert on is not None, "No 'on' trigger block found"
-        assert set(on) == {"issue_comment", "push"}
+        assert set(on) == {"issue_comment", "workflow_dispatch"}
         assert on["issue_comment"] == {"types": ["created"]}
-        assert on["push"] == {"branches": ["feature/ci-testing-dev"]}
+        assert on["workflow_dispatch"] is None
         assert "pull_request" not in on
-        assert "workflow_dispatch" not in on
+        assert "push" not in on
 
     def test_permissions_are_deny_by_default_and_job_scoped(self):
         """Only serialized status jobs may write issues; execution is read-only."""
@@ -1101,8 +1095,8 @@ class TestWorkflowYAML:
         resolve_if = str(resolve["if"])
         assert "@ppu-regression" in resolve_if
         assert "github.event_name == 'issue_comment'" in resolve_if
-        assert "github.event_name == 'push'" in resolve_if
-        assert "refs/heads/feature/ci-testing-dev" in resolve_if
+        assert "github.event_name == 'workflow_dispatch'" in resolve_if
+        assert "refs/heads/dev" in resolve_if
         assert set(resolve["outputs"]) == {
             "pr_number",
             "base_ref",
@@ -1862,18 +1856,18 @@ class TestWorkflowYAML:
 
     def test_push_trigger_is_restricted_to_curated_staging_branch(self):
         on = self.wf.get("on") or self.wf.get(True)
-        assert on["push"] == {"branches": ["feature/ci-testing-dev"]}
+        assert on["workflow_dispatch"] is None
         resolve_if = str(self.wf["jobs"]["resolve-pr"]["if"])
         for required in (
-            "github.event_name == 'push'",
+            "github.event_name == 'workflow_dispatch'",
             "github.repository == 't-head/tilelang-for-sail'",
-            "github.ref == 'refs/heads/feature/ci-testing-dev'",
+            "github.ref == 'refs/heads/dev'",
         ):
             assert required in resolve_if
 
     def test_push_resolver_revalidates_ref_and_requires_unique_open_pr_and_matching_head_sha(self):
         resolve_text = str(self.wf["jobs"]["resolve-pr"])
-        assert "PUSH_ALLOWED_REF = 'refs/heads/feature/ci-testing-dev'" in resolve_text
+        assert "PUSH_ALLOWED_REF = 'refs/heads/dev'" in resolve_text
         assert "strictExactString(context.payload.ref, PUSH_ALLOWED_REF, 'push ref')" in resolve_text
         assert "Push ref gate failed" in resolve_text
         # Query is scoped by state=open and head=owner:branch, then verified.
@@ -1896,8 +1890,6 @@ class TestWorkflowYAML:
         for banned in (
             "'main'",
             '"main"',
-            "'dev'",
-            '"dev"',
             "'release'",
             '"release"',
         ):
@@ -1999,21 +1991,15 @@ class TestFunctionalCIYAML:
         with open(wf_path) as f:
             self.ci = yaml.safe_load(f)
 
-    def test_ppu_tests_job_exists(self):
-        """ppu-tests job exists in the functional CI."""
+    def test_ppu_source_only_job_exists(self):
         jobs = self.ci["jobs"]
-        assert "ppu-tests" in jobs
+        assert "ppu-source-only" in jobs
         assert "lint" in jobs
-        # On some branches ppu-tests has needs:[lint]; on dev baseline it may not.
-        needs = jobs["ppu-tests"].get("needs")
-        if needs is not None:
-            if isinstance(needs, str):
-                needs = [needs]
-            assert "lint" in needs
+        assert "lint" in jobs["ppu-source-only"]["needs"]
 
     def test_ppu_tests_has_no_bypass_conditions(self):
         """ppu-tests must not bypass needs failure propagation."""
-        job = self.ci["jobs"]["ppu-tests"]
+        job = self.ci["jobs"]["ppu-source-only"]
         # No job-level if that would unlock the job when lint fails/cancels
         job_if = job.get("if", "")
         assert "always()" not in str(job_if)
@@ -2021,13 +2007,14 @@ class TestFunctionalCIYAML:
         assert "cancelled() == false" not in str(job_if)
         assert "continue-on-error" not in job
 
-    def test_ppu_tests_matrix_defaults_two_boards(self):
-        """The matrix fallback still provides both ZW-M890P and OAM-810E defaults."""
-        job = self.ci["jobs"]["ppu-tests"]
-        board_expr = job["strategy"]["matrix"]["board"]
-        assert "ZW-M890P" in board_expr
-        assert "OAM-810E" in board_expr
-        assert "inputs.board_matrix" in board_expr
+    def test_ppu_source_only_job_has_no_sdk_requirement(self):
+        job = self.ci["jobs"]["ppu-source-only"]
+        assert job["runs-on"] == "ubuntu-latest"
+        assert "matrix" not in job
+        build_step = next(step for step in job["steps"] if step.get("name") == "Build PPU source-only configuration")
+        assert "PPU_SDK_ROOT=/nonexistent" in build_step["run"]
+        assert "USE_CUDA=OFF" in build_step["run"]
+        assert "USE_PPU=ON" in build_step["run"]
 
     def test_scheduler_step_only_in_ppu_tests(self):
         """The shared cluster action is still only reachable through ppu-tests."""
@@ -2037,6 +2024,16 @@ class TestFunctionalCIYAML:
             if any("t-head/ci-infra/cluster-run@" in step.get("uses", "") for step in steps):
                 scheduler_jobs.append(job_name)
         assert scheduler_jobs == ["ppu-tests"]
+
+    def test_ppu_source_only_job_is_path_filtered(self):
+        lint = self.ci["jobs"]["lint"]
+        assert lint["outputs"]["run_ppu"] == "${{ steps.changes.outputs.run_ppu }}"
+        paths_step = next(step for step in lint["steps"] if step.get("id") == "paths")
+        filters = paths_step["with"]["filters"]
+        assert "run-ppu" in filters
+        for backend in ("run-cuda", "run-rocm", "run-metal", "run-ascend", "run-cutedsl"):
+            section = filters.split(f"{backend}:", 1)[1].split("run-", 1)[0]
+            assert "!testing/python/ppu/**" in section
 
     def test_lint_job_contract_preserved(self):
         """The baseline lint job still carries the exact pre-commit contract."""
@@ -2055,14 +2052,39 @@ class TestFunctionalCIYAML:
         assert "push" not in on
         assert on["pull_request"] == {
             "types": [
-                "labeled",
-                "unlabeled",
                 "opened",
                 "synchronize",
                 "reopened",
                 "ready_for_review",
             ]
         }
+
+
+class TestBuildMatrixYAML:
+    @pytest.fixture(autouse=True)
+    def load_workflow(self):
+        import yaml
+
+        path = _REPO_ROOT / ".github" / "workflows" / "tilelang-build-matrix.yml"
+        self.text = path.read_text(encoding="utf-8")
+        self.workflow = yaml.safe_load(self.text)
+
+    def test_build_matrix_uses_manual_or_scheduled_triggers_only(self):
+        on = self.workflow.get("on") or self.workflow.get(True)
+        assert "workflow_dispatch" in on
+        assert "push" not in on
+
+    def test_internal_actions_are_pinned_to_reviewed_commit(self):
+        expected = "40165c945cba33ac7b16b41c4485fe53b68f581f"
+        assert f"t-head/ci-infra/cluster-run@{expected}" in self.text
+        assert f"t-head/ci-infra/.github/workflows/push-tmp-wheel.yml@{expected}" in self.text
+        assert "cluster-run@main" not in self.text
+        assert "push-tmp-wheel.yml@main" not in self.text
+
+    def test_credentials_are_not_embedded_in_remote_url(self):
+        assert "https://x-access-token" not in self.text
+        assert "GIT_CONFIG_VALUE_0" in self.text
+        assert "AUTHORIZATION: basic" in self.text
 
 
 # ===========================================================================

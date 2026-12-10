@@ -133,6 +133,7 @@ def PPUPassPipelineBodyPrologue(mod: IRModule, target: Target) -> IRModule:
     # and copy/compute units are constant when the software pipeline is built.
     mod = tilelang.transform.UnrollLoop()(mod)
     mod = tilelang.transform.Simplify()(mod)
+    mod = tilelang.transform.DisablePipelineForIrregularLoop()(mod)
 
     # Run pipeline planning and software-pipeline rewriting before layout
     # inference so inferred layouts see the final pipelined structure directly.

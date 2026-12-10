@@ -69,7 +69,7 @@ def test_backend_variants_require_target_predicates():
         ("cuda", "cuda", "cuda"),
         ("hip", "rocm", "hip"),
         ("metal", "metal", "metal"),
-        ("ppu", "ppu", "ppu"),
+        ({"kind": "ppu", "arch": "ppu_15"}, "ppu", "ppu"),
         ("webgpu", "webgpu", "webgpu"),
     ],
 )

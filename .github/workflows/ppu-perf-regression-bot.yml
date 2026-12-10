@@ -3,8 +3,7 @@ name: PPU 890P Performance Regression Bot
 on:
   issue_comment:
     types: [created]
-  push:
-    branches: [feature/ci-testing-dev]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -22,9 +21,9 @@ jobs:
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        github.event.comment.body == '@ppu-regression') ||
-      (github.event_name == 'push' &&
+      (github.event_name == 'workflow_dispatch' &&
        github.repository == 't-head/tilelang-for-sail' &&
-       github.ref == 'refs/heads/feature/ci-testing-dev')
+       github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -88,8 +87,8 @@ jobs:
             const shaPattern = /^[0-9a-f]{40}$/;
             const baseRefPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/;
             const PUSH_ALLOWED_REPO = 't-head/tilelang-for-sail';
-            const PUSH_ALLOWED_REF = 'refs/heads/feature/ci-testing-dev';
-            const PUSH_ALLOWED_BRANCH = 'feature/ci-testing-dev';
+            const PUSH_ALLOWED_REF = 'refs/heads/dev';
+            const PUSH_ALLOWED_BRANCH = 'dev';
             const strictExactString = (value, expected, label) => {
               if (typeof value !== 'string') {
                 throw new Error(`${label} is missing or not a string`);
@@ -208,7 +207,7 @@ jobs:
               requestOrder = String(rawRunId);
               requestKey = `push-${context.sha}`;
               triggerLabel =
-                `push to \`${PUSH_ALLOWED_BRANCH}\` @ \`${context.sha.substring(0, 8)}\``;
+                `workflow_dispatch on \`${PUSH_ALLOWED_BRANCH}\` @ \`${context.sha.substring(0, 8)}\``;
             } else {
               core.setFailed(`Unsupported event: ${eventName}`);
               return;
@@ -242,7 +241,7 @@ jobs:
                 : `push-${pr.head.sha}`;
               const expectedTriggerLabel = requestKind === 'comment'
                 ? `@ppu-regression (comment #${commentId})`
-                : `push to \`${PUSH_ALLOWED_BRANCH}\` @ \`${pr.head.sha.substring(0, 8)}\``;
+                : `workflow_dispatch on \`${PUSH_ALLOWED_BRANCH}\` @ \`${pr.head.sha.substring(0, 8)}\``;
               strictExactString(requestKey, expectedRequestKey, 'request_key');
               strictExactString(triggerLabel, expectedTriggerLabel, 'trigger_label');
               strictOutput(String(prNumber), 'pr_number', { maxBytes: 16 });
@@ -390,7 +389,7 @@ jobs:
                 : `push-${process.env.HEAD_SHA}`;
               const expectedTriggerLabel = requestKind === 'comment'
                 ? `@ppu-regression (comment #${process.env.COMMENT_ID})`
-                : `push to \`feature/ci-testing-dev\` @ \`${process.env.HEAD_SHA.substring(0, 8)}\``;
+                : `workflow_dispatch on \`dev\` @ \`${process.env.HEAD_SHA.substring(0, 8)}\``;
               if (process.env.REQUEST_KEY !== expectedRequestKey ||
                   process.env.TRIGGER_LABEL !== expectedTriggerLabel) {
                 throw new Error('request display metadata is inconsistent');
@@ -1248,7 +1247,7 @@ jobs:
                 : `push-${process.env.HEAD_SHA}`;
               const expectedTriggerLabel = requestKind === 'comment'
                 ? `@ppu-regression (comment #${process.env.COMMENT_ID})`
-                : `push to \`feature/ci-testing-dev\` @ \`${process.env.HEAD_SHA.substring(0, 8)}\``;
+                : `workflow_dispatch on \`dev\` @ \`${process.env.HEAD_SHA.substring(0, 8)}\``;
               if (process.env.REQUEST_KEY !== expectedRequestKey ||
                   process.env.TRIGGER_LABEL !== expectedTriggerLabel) {
                 throw new Error('request display metadata is inconsistent');
