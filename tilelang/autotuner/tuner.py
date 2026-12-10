@@ -160,10 +160,6 @@ class AutoTuner:
         self.configs = configs
         self.jit_compile = None
         self.jit_elaborate = None
-        # Early stop state (set by run(), read by _benchmark_target worker threads)
-        self._early_stop_enabled = False
-        self._early_stop_factor = 2.0
-        self._early_stop_best_latency = float("inf")
 
     @staticmethod
     def _get_cache_dir(root: str) -> Path:
@@ -938,12 +934,6 @@ class AutoTuner:
         best_config: dict[str, Any] | None = None
         best_kernel: tilelang.JITKernel | None = None
         shared_best_latency_ref: list[float] | None = [float("inf")] if early_stop else None
-
-        # Thread-safe shared state for early_stop: workers read this to compute
-        # the early_stop_baseline. Updated by the main thread in _record_benchmark_result.
-        self._early_stop_enabled = early_stop
-        self._early_stop_factor = early_stop_factor
-        self._early_stop_best_latency = float("inf")
 
         compile_func, elaborate_func = self._ensure_jit_functions()
         self.jit_compile = compile_func

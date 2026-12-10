@@ -199,6 +199,10 @@ class HGRTCLibraryGenerator(LibraryGenerator):
         # <base>.py.
         self.pypath = osp.splitext(lib_path)[0] + ".py"
         self.pymodule = self.import_from_file("kernel", self.pypath)
+        import torch
+
+        self._device_id = torch.cuda.current_device()
+        self.pymodule._ensure_hg_device(self._device_id)
 
         # Load the .hgbin through the HGGC driver.
         self._load_module(lib_path)
@@ -287,21 +291,24 @@ class HGRTCLibraryGenerator(LibraryGenerator):
     def get_kernel(self, name: str):
         """Return the HGfunction handle (ctypes.c_void_p) of a kernel in the loaded PPU module."""
         drv = _get_hg_driver()
+        self.pymodule._ensure_hg_device(self._device_id)
         func = ctypes.c_void_p()
         res = drv.hgModuleGetFunction(ctypes.byref(func), self.hgmod, name.encode("utf-8"))
         if res != 0 or not func:
             raise RuntimeError(f"hgModuleGetFunction({name}) failed: HGresult={res}")
         return func
 
-    def __del__(self):
-        """Cleanup: unload the HGGC module when the object is destroyed.
-
-        Failure to unload is logged but not raised (destructor can't fail).
-        """
+    def unload(self, strict=False):
         hgmod = getattr(self, "hgmod", None)
         if hgmod:
             try:
+                self.pymodule._ensure_hg_device(self._device_id)
                 _get_hg_driver().hgModuleUnload(hgmod)
-            except Exception:
-                logger.warning(f"Failed to unload PPU module: {self.libpath}")
+            except Exception as err:
+                if strict:
+                    raise
+                logger.warning(f"Failed to unload PPU module {self.libpath}: {err}")
             self.hgmod = None
+
+    def __del__(self):
+        self.unload()

@@ -51,6 +51,16 @@ def tilelang_rand_1d(M=1024, seed=42, generator="curandStatePhilox4_32_10_t"):
     return rand_kernel
 
 
+@tilelang.testing.requires_cuda(support_required="compile-only")
+def test_default_rng_codegen_uses_curand():
+    program = tilelang_rand_1d.get_tir(M=128, seed=42)
+    target = tilelang.tvm.target.Target({"kind": "cuda", "arch": "sm_80"})
+    with target:
+        artifact = tilelang.lower(program, target=target)
+    assert "curandStatePhilox4_32_10_t" in artifact.kernel_source
+    assert "acrand" not in artifact.kernel_source
+
+
 @tilelang.testing.requires_cuda
 @pytest.mark.parametrize(
     "M, seed, generator", [(1024, 42, "curandStateMRG32k3a_t"), (512, 123, "curandStatePhilox4_32_10_t"), (128, 0, "curandStateXORWOW_t")]

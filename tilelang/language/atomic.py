@@ -21,13 +21,7 @@ _MEMORY_ORDER_ID_MAP = {
 
 _ATOMIC_LOAD_MEMORY_ORDERS = frozenset({"relaxed", "consume", "acquire", "seq_cst"})
 _ATOMIC_STORE_MEMORY_ORDERS = frozenset({"relaxed", "release", "seq_cst"})
-
-_PPU_ATOMIC_DTYPES = frozenset(("int32", "uint32", "int64", "uint64", "float32", "float64"))
-_PPU_ATOMIC_MEMORY_ORDERS = {
-    "atomic_add": frozenset(_MEMORY_ORDER_ID_MAP),
-    "atomic_load": _ATOMIC_LOAD_MEMORY_ORDERS,
-    "atomic_store": _ATOMIC_STORE_MEMORY_ORDERS,
-}
+_ATOMIC_ADD_MEMORY_ORDERS = frozenset(_MEMORY_ORDER_ID_MAP)
 
 
 def _vector_atomic_return_dtype(dst: BufferLikeType | Var, lanes: int) -> DataType:
@@ -47,23 +41,6 @@ def _validate_memory_scope(scope: str) -> None:
     scopes = ("block", "device", "system")
     if scope not in scopes:
         raise ValueError(f"Unsupported memory scope {scope!r}; expected one of: {', '.join(scopes)}")
-
-
-def _validate_ppu_atomic_type(operation: str, dtype: object, scope: str) -> None:
-    dtype_name = str(dtype)
-    if dtype_name not in _PPU_ATOMIC_DTYPES:
-        supported = ", ".join(sorted(_PPU_ATOMIC_DTYPES))
-        raise TypeError(
-            f"PPU {scope}-scope {operation} does not support dtype {dtype_name!r}; expected 32/64-bit integers or floats: {supported}"
-        )
-
-
-def _validate_ppu_atomic_order(operation: str, memory_order: str, scope: str) -> int:
-    supported_orders = _PPU_ATOMIC_MEMORY_ORDERS[operation]
-    if not isinstance(memory_order, str) or memory_order not in supported_orders:
-        supported = ", ".join(sorted(supported_orders))
-        raise ValueError(f"PPU {scope}-scope {operation} does not support memory_order={memory_order!r}; expected one of: {supported}")
-    return _MEMORY_ORDER_ID_MAP[memory_order]
 
 
 def atomic_max(
@@ -312,8 +289,7 @@ def atomic_add(
     if scope in ("block", "system"):
         if src_extent is not None or dst_extent is not None:
             raise NotImplementedError(f"PPU {scope} scope is supported only for scalar atomic_add")
-        _validate_ppu_atomic_type("atomic_add", dst.dtype, scope)
-        memory_order_id = _validate_ppu_atomic_order("atomic_add", "relaxed" if memory_order is None else memory_order, scope)
+        memory_order_id = _get_memory_order_id("atomic_add", "relaxed" if memory_order is None else memory_order, _ATOMIC_ADD_MEMORY_ORDERS)
         return T.call_intrin(
             dst.dtype if return_prev else "handle",
             op.Op.get("tl.atomic_add_ret_elem_op") if return_prev else op.Op.get("tl.atomic_add_elem_op"),
@@ -500,9 +476,7 @@ def atomic_load(
             _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS),
         )
 
-    if scope == "system":
-        _validate_ppu_atomic_type("atomic_load", src.dtype, scope)
-    memory_order_id = _validate_ppu_atomic_order("atomic_load", memory_order, scope)
+    memory_order_id = _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS)
     return T.call_intrin(
         src.dtype,
         op.Op.get("tl.atomic_load_elem_op"),
@@ -580,9 +554,7 @@ def atomic_store(
             _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS),
         )
 
-    if scope == "system":
-        _validate_ppu_atomic_type("atomic_store", dst.dtype, scope)
-    memory_order_id = _validate_ppu_atomic_order("atomic_store", memory_order, scope)
+    memory_order_id = _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS)
     return T.call_intrin(
         "handle",
         op.Op.get("tl.atomic_store_elem_op"),

@@ -110,6 +110,47 @@ def test_auto_target_detector_falls_through_none_result():
         target_registry._TARGET_DETECTORS.update(old_detectors)
 
 
+def test_auto_target_preserves_registration_order_with_ppu_detector():
+    old_detectors = dict(target_registry._TARGET_DETECTORS)
+    try:
+        target_registry._TARGET_DETECTORS.clear()
+        register_target_detector("unit-first", lambda: "llvm", override=True)
+        register_target_detector("ppu", lambda: "ppu", override=True)
+
+        assert auto_detect_target() == "llvm"
+    finally:
+        target_registry._TARGET_DETECTORS.clear()
+        target_registry._TARGET_DETECTORS.update(old_detectors)
+
+
+@pytest.mark.parametrize(
+    "alias,canonical,version",
+    [
+        ("ppu_10", "ppu_10", "1.0"),
+        ("ppu001", "ppu_10", "1.0"),
+        ("ppu_15", "ppu_15", "1.5"),
+        ("ppu0015", "ppu_15", "1.5"),
+        ("ppu_10f", "ppu_10", "1.0"),
+        ("ppu_15a", "ppu_15", "1.5"),
+    ],
+)
+def test_ppu_arch_aliases_are_normalized(alias, canonical, version):
+    from tilelang.contrib import hgcc
+
+    for target in ({"kind": "ppu", "arch": alias}, Target({"kind": "ppu", "arch": alias})):
+        normalized = determine_target(target, return_object=True)
+        assert normalized.kind.name == "ppu"
+        assert normalized.attrs["arch"] == canonical
+        assert hgcc.get_target_compute_version(normalized) == version
+
+
+@pytest.mark.parametrize("arch,expected", [("ppu_10", False), ("ppu_15", True)])
+def test_ppu_mbarrier_capability_matches_arch(arch, expected):
+    from tilelang.contrib import hgcc
+
+    assert hgcc.have_mbarrier(Target({"kind": "ppu", "arch": arch})) is expected
+
+
 def test_backend_module_resolves_execution_policy():
     backend = get_backend("cpu")
     c_target = Target("c")

@@ -1,5 +1,6 @@
 import inspect
 
+import tilelang
 import tilelang.language.common as common
 import tilelang.ppu.language as T
 from tvm import tirx
@@ -8,6 +9,11 @@ from tvm.tirx.stmt_functor import post_order_visit
 
 def _keywords(func):
     return set(inspect.signature(func).parameters)
+
+
+@tilelang.testing.requires_ppu(support_required="compile-only")
+def test_ppu_compile_only_feature_runs_without_device():
+    assert tilelang.testing.ppu_backend_compiled()
 
 
 def test_ppu_dialect_declares_target_hints():

@@ -371,7 +371,10 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
             executable = self._get_executable()
             if use_ppu_stream and out_device is not None and out_device.type == "cuda":
                 # PPU launches use a separate FFI stream context from Torch.
-                with tvm.ffi.use_raw_stream(tvm.device(19, out_device.index), torch.cuda.current_stream(out_device).cuda_stream):
+                with tvm.ffi.use_raw_stream(
+                    tvm.device(self.target.get_target_device_type(), out_device.index),
+                    torch.cuda.current_stream(out_device).cuda_stream,
+                ):
                     executable(*tensor_list)
             elif has_host_mapped_params and out_device is None:
                 # CPU tensors do not propagate an accelerator stream through
@@ -485,8 +488,7 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
         adapter.libpath = kernel_lib_path
         adapter.kernel_global_source = device_kernel_source.text
         adapter.rt_mod = None
-        # Match the fresh-compile path: Executable exposes .jit() on cache hits too.
-        adapter.executable = runtime.Executable(runtime.load_module(kernel_lib_path))
+        adapter.executable = runtime.load_module(kernel_lib_path)
         adapter._ffi_callee_allocated_output_abi = adapter._uses_ffi_callee_allocated_output_abi()
         adapter.dynamic_symbolic_map = None if adapter._ffi_callee_allocated_output_abi else adapter._process_dynamic_symbolic()
         adapter._executable_lock = threading.Lock()
