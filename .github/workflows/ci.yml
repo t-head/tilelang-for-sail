@@ -986,6 +986,11 @@ jobs:
           python -m pytest -p no:cacheprovider \
             testing/python/target/test_tilelang_target.py \
             -k ppu -x
+          python -m pytest -p no:cacheprovider \
+            testing/python/autotune/test_tilelang_autotune_timeout.py \
+            testing/python/transform/test_tilelang_transform_coalesced_width.py \
+            testing/python/language/test_tilelang_language_reduce.py \
+            -k 'ppu_grouped or ppu_benchmark or min_coalesced_width_preserves_default_and_sets_floor or reduce_split_thread_segments_ppu_codegen' -x
 
   cutedsl:
     name: Test for CuTeDSL with Python 3.12 and CUDA-auto (on self-hosted-nvidia)

@@ -2,7 +2,8 @@ from __future__ import annotations
 import tilelang.ppu.language as T
 from typing import Literal
 from collections.abc import Callable
-from tilelang.transform import PassConfigKey, get_pass_context
+from tilelang.transform import get_pass_context
+from tilelang.ppu import PassConfigKey
 from tilelang.layout import make_linear_layout
 from tvm import DataType
 from tvm import tirx

@@ -297,27 +297,27 @@ HGRTC 不只是 PPU codegen 选项，还修改了：
 | TVM common backport | `cmake/patches/tvm/common/*.patch` | loop-analysis scope、IterMap 非正 divisor、int_set parametric bounds | IterMap/int_set 有真实红绿证据；loop-analysis 仍缺独立修复前失败，只能标注为待验证 backport |
 | 通用 reduce buffer 修复 | `src/backend/common/op/reduce.h` 的 `batch_pack_buffers` | 每个 thread-step 保留并分配独立 pack buffer，不再复用未定义/不足的单个 buffer | 与 PPU projection 分开评审和提交；已有非 PPU compile-only 回归 |
 | Scoped atomic 公共语义 | `src/op/builtin.cc/.h`、`loop_vectorize.cc`、`vectorize_loop.cc`、CPU/CUDA/CuTeDSL/HIP/Metal codegen、`tilelang/language/atomic.py` | builtin 接受可选 memory order/scope；非 device atomic 禁止错误 vectorize/hoist；未实现的 backend 明确拒绝 | 公共层只保留 target-neutral scope 合约，PPU dtype/order 校验已移到 PPU wrapper；共享 scoped-atomic 套件已覆盖 |
-| 通用 planner/reducer 行为 | `src/layout/layout.h`、`src/op/parallel.cc`、`src/transform/inject_pipeline.cc`、`lower_thread_allreduce.cc`、reduce projection | 新增 min-coalesced-width hint；pipeline prologue/epilogue 强制显式 unroll；PPU subword allreduce 使用独立 FFI；PPU reduce 使用 subtraction-free projection | 默认公共路径应保持不变；显式 unroll、min-width 和 PPU projection 仍需更直接的独立回归，不能只凭 PPU 整体 codegen 背书 |
-| PPU native 并列钩子 | `target_utils.cc/.h`、`logical.cc`、`math.cc`、`merge_shared_memory_allocations.cc`、`thread_storage_sync.cc` | async-copy capability、any/all/pow/infinity/round lowering、AIU load alignment 和 async-sync context | 可作为 Ascend 式集中接入保留；需确认 `USE_PPU=OFF` 仍可构建，并补齐 async-copy/alignment/sync 的聚焦证据 |
+| 通用 planner/reducer 行为 | `src/layout/layout.h`、`src/op/parallel.cc`、`src/transform/inject_pipeline.cc`、`lower_thread_allreduce.cc`、reduce projection | 新增 min-coalesced-width hint；pipeline prologue/epilogue 强制显式 unroll；PPU subword allreduce 使用独立 FFI；PPU reduce 使用 subtraction-free projection | min-width 已有默认等价和 thread-layout floor 回归；PPU projection 已有双 arch/双 lane-width compile-only 正向回归。prologue/epilogue 在赋值前已 eager 展开，显式 unroll annotation 没有可观察 seam，不添加伪测试；真实数值执行仍需硬件 |
+| PPU native 并列钩子 | `target_utils.cc/.h`、`logical.cc`、`math.cc`、`merge_shared_memory_allocations.cc`、`thread_storage_sync.cc` | async-copy capability、any/all/pow/infinity/round lowering、AIU load alignment 和 async-sync context | 可作为 Ascend 式集中接入保留；`tl.TargetHasAsyncCopy` 已增加双 PPU arch 正向和 LLVM 负向 host 回归，既有 PPU lowering 测试覆盖 AIU alignment/sync；仍需默认构建检查 |
 | Host-mapped 与 DLPack ABI | `make_packed_api.cc`、`tvm_ffi_binder.cc`、`engine/host_mapped.py`、`language/annotations.py`、`jit/adapter/tvm_ffi.py` | PPU 使用内部 `kDLPPU`，输入/输出与 Torch 交换时兼容外部 `kDLCUDA`；增加 current-device、allocator anchor 和 mapped-pointer 分支 | **P0 高风险**，不是普通 whitelist 改动；19 号 ABI、`kDLCUDA` 映射、stream owner、真实 CUDA 共存和 output allocation 必须由 owner 确认并做硬件验证 |
 | JIT、wrapper、cache 与 autotune | `tilelang/jit/**`、`tilelang/cache/**`、`tilelang/autotuner/**` | 增加 PPU wrapper/HGCC、HGRTC execution-name dispatch、artifact/cache/export/autotune 接线；NVRTC wrapper 另有行为等价的 launch-render 抽取 | 保留最小 execution 桥接，不在 compiler pass 增加 execution-name 分派；当前 HGRTC 已独立实现，NVRTC 等价重构不是本 PR 必需项。cache/export/autotune 和真实 Build/load/launch 尚未闭环 |
 | 构建、工具链和注册 | 根 `CMakeLists.txt`、`BackendOptions.cmake`、`load_tvm.cmake`、`pyproject.toml`、`tilelang/__init__.py`、`engine/callback.py`、`env.py`、`contrib/hgcc.py`、`contrib/hgrtc.py`、`transform/pass_config.py` | PPU opt-in、source-only/runtime 分离、受控 TVM pre-patch、ACTLIZE 打包、HGCC/HGRTC callback 和 pass config 注册 | 默认 PPU OFF、无 SDK import/build 已验证；`contrib` 工具链可参照 Ascend `bisheng.py` 保留，但不能重新引入全局 PPU-only 默认 |
-| 公共 Python surface 与测试支持 | `language/tir/exports.py`、`ir.pyi`、`layout/__init__.py`、`layout/swizzle.py`、`transform/pass_config.py`、`tilelang/testing/__init__.py`、`backend/README.md` | dialect typing/export、swizzle helper、PPU pass config、Feature/marker 和 backend registry 文档 | `Feature`、`PPU_ONLY_TIR_EXPORTS` 与文档保留；`make_ppu_swizzled_layout`、`ppu_aiu_load` 公共 stub 和仅服务 PPU pipeline 的 config key 仍需按 ownership 规则收敛 |
+| 公共 Python surface 与测试支持 | `language/tir/exports.py`、`ir.pyi`、`layout/__init__.py`、`layout/swizzle.py`、`transform/pass_config.py`、`tilelang/testing/__init__.py`、`backend/README.md` | dialect typing/export、swizzle helper、PPU pass config、Feature/marker 和 backend registry 文档 | `make_ppu_swizzled_layout` 已迁至 `tilelang/ppu/layout.py`，公共 `ppu_aiu_load` stub 已删除，五组 PPU-only key 已迁至 `tilelang.ppu.PassConfigKey`；公共 `TL_PPU_COMPILER` 因共享 execution 使用保留 |
 
-二次 Python 只读审查新增以下**合入前问题**，它们不计入此前已经通过的执行验证：
+二次 Python 只读审查新增以下**合入前问题**。其中 1–3 已于 2026-12-10 在当前工作区修复并获得 host/mock 回归，4–6 仍待处理；这些结果均不等于真实硬件验证：
 
-1. `tilelang/jit/adapter/tvm_ffi.py` 的 PPU raw-stream 分支只覆盖普通 caller-allocated output。callee-allocated output 路径直接走 `_call_on_device`，没有绑定 Torch current stream；普通 PPU 分支又直接调用 `executable(*tensor_list)`，绕过 `_call_on_device` 的设备恢复。需要统一 device/stream context，并增加非默认 stream、`out_idx`、非当前设备和设备恢复测试。
-2. `tilelang/contrib/hgrtc.py` 未检查 `hgrtcGetProgramLogSize/GetProgramLog`、`hgrtcGetHGBINSize/GetHGBIN` 的返回值，且 binary size 复用了 log size。失败时可能把无效 buffer 当成成功结果；应分离变量、检查状态并明确 destroy 错误策略。
-3. `tilelang/contrib/hgcc.py` 和 `tilelang/testing/__init__.py` 仍使用 `getattr(..., "kDLPPU", 19)`。不能用未知枚举的静默 19 fallback 做设备探测，应复用正式 target/device contract，或在枚举缺失时明确判定不可用。
-4. 可立即缩减的 common 面包括：`env.py` 两段无效独立字符串、CUDA RNG 纯格式差异、未被 HGRTC 复用的 NVRTC launch-render 重构、公共 `make_ppu_swizzled_layout` facade、公共 `ppu_aiu_load` stub，以及仅服务 PPU pipeline 的 pass-config key。`nvrtc/libgen.py` companion-path 变化若没有独立通用回归，也应从 PPU PR 拆出。
-5. `autotuner/grouped_compile.py` 和 `tuner.py` 的 PPU grouped/multi-device 路径没有专项测试；必须覆盖设备选择、worker stream、cache restore 和异常传播，不能只依赖普通 autotuner 回归。
+1. `tilelang/jit/adapter/tvm_ffi.py`：新增 `_call_ppu_with_torch_stream`，普通输出和 callee-allocated output 都在 PPU raw-stream context 内经过 `_call_on_device`，绑定 Torch current stream 并恢复调用方设备；mixed host-mapped 仍保持 current-device 合约。新增普通输出、`out_idx`/callee output、非当前设备、stream 绑定和恢复测试。
+2. `tilelang/contrib/hgrtc.py`：分离 `log_size` 与 `binary_size`，检查 log size/get 和 HGBIN size/get 状态，destroy 失败使用 warning 避免覆盖原始编译异常。fake library 覆盖四类取数失败、不同 log/binary 长度和 destroy warning。
+3. `tilelang/contrib/hgcc.py` 和 `tilelang/testing/__init__.py`：设备探测改为通过 PPU `Target.get_target_device_type()` 获取 native 注册值，不再使用 `getattr(..., "kDLPPU", 19)`；HGCC 复用同一个 device 对象读取 `exist` 和 `compute_version`。该方式不依赖 Python enum 是否额外暴露 `kDLPPU`。
+4. PPU-only 公共 swizzle、TIR stub 和五组 pass-config 已完成命名空间收敛；NVRTC `__init__.py`、`wrapper.py`、`libgen.py` 已恢复 fork 基线，删除 HGRTC 不使用的 launch-render/companion-path 差异。`env.py` 死字符串和 CUDA RNG 纯格式差异仍是可选的低风险清理，不影响本轮执行正确性。
+5. PPU grouped/multi-device 已补 grouped mode/fallback、设备去重和 direct/timeout worker device+current-stream mock 回归，并加入 source-only CI。真实两设备 worker、cache restore 和异常传播仍需硬件/集成测试，mock 不覆盖 primary-context 或跨设备 FFI。
 6. `disable_pipeline_for_irregular_loop.py` 及其测试仍是未跟踪文件。它属于 mainline backport/同步内容，而不是 PPU 自有 common 功能；rebase 后若与 main 一致应从最终 diff 消失，但当前构造提交时必须确保文件和 import 不缺失。
 
 以下差异属于**主线漂移，不应作为 PPU 功能重新提交**：旧 `tilelang/carver/**`、旧 CPU/C++ templates、`language/eager/builder.py`、Ascend VMI/Bisheng、CUDA/ROCm/Metal pipeline 和 macro generator 等。最终同步主线时必须保留目标 main 的实现，只叠加上面确认保留的 PPU/公共修复，不能用 fork 旧文件整体覆盖。
 
 已经撤销或恢复的公共行为包括：PPU-first auto-detect、全局 `USE_PPU=ON`、默认 `+ppu` 版本后缀、CUDA 默认 `acrand`、ThreadSync 的全局 Z3 rlimit、无调用方证据的 cache-hit `Executable(...)` 包装、autotuner dead early-stop 字段和无 PPU 依据的 Ascend `Var()` 初始化。这些不应再出现在最终 PR 的有效公共 diff 中。
 
-下一步 common 收敛顺序是：先修 TVM-FFI output/device/stream、HGRTC 状态检查和 device-19 fallback；再冻结 DLPack/stream ABI；随后补 loop-analysis、显式 unroll、min-width、async-copy、PPU reduce projection 和 grouped/multi-device 的聚焦回归；同时清理 PPU-only 公共 facade 与非必要 NVRTC 差异；最后在最新 main 上按“通用修复、native 接入、执行 ABI、HGRTC 桥接”组织同一 PR 内的逻辑提交。
+下一步 common 收敛顺序是：在真实 PPU 上复核已修复的 TVM-FFI/HGRTC、reduce 和 grouped/multi-device 路径并冻结 DLPack/stream ABI；补 loop-analysis 的有效红绿证据，显式 unroll 只有在存在可观察 IR seam 时才增加直接测试；可选清理 `env.py` 死字符串和 CUDA RNG 纯格式差异；最后在最新 main 上按“通用修复、native 接入、执行 ABI、HGRTC 桥接”组织同一 PR 内的逻辑提交。
 
 ## 6. CI 改造清单
 
@@ -513,7 +513,7 @@ Ascend 主线采用单一 fat wheel：Python backend/templates 随 wheel 发布�
 
 ## 12. 实施进展（2026-12-08 至 2026-12-09）
 
-- 前期曾在 `/ppuswhome/daniu.ld/open-source/tilelang` 创建 `ppu-target-upstream` 验证公共修复，基线为 `origin/main@577fa8be`。用户再次明确后，已切回并继续基于本仓库 `upstream/ppu-target` 实施；另一个分支仅作验证参考，不再继续修改。所有工作均未执行 commit、rebase 或 push。
+- 前期曾在 `/ppuswhome/daniu.ld/open-source/tilelang` 创建 `ppu-target-upstream` 验证公共修复，基线为 `origin/main@577fa8be`。用户再次明确后，已切回并继续基于本仓库 `upstream/ppu-target` 实施；另一个分支仅作验证参考，不再继续修改。2026-12-10 经用户授权创建本地 checkpoint，并 rebase 到最新 `origin/dev`；未由助手执行 push。
 - M1 已完成 Layout OutputShape 与 StorageRewrite 修复，均获得真实修复前失败；修复后及相关回归为 `109 passed, 9 skipped`。
 - 受控 pre-patch 已接入 `cmake/load_tvm.cmake`：checked-in patch、manifest、固定依赖 pin、逐文件前后 SHA256、preflight、重复 configure no-op、unexpected/partial fail-fast。
 - 当前保留 IterMap 非正 divisor、int_set parametric bounds 和 PPU ABI/stream 补丁。loop-analysis backport 在对照主线暂未构造出可信修复前失败，但它是 PPU 分支原有行为，已在当前分支转换为独立受控 patch 保留，后续用 PPU 实际场景继续评估。
@@ -548,4 +548,7 @@ Ascend 主线采用单一 fat wheel：Python backend/templates 随 wheel 发布�
 - 最终 sdist 的必需文件已与工作区逐字节核对，干净解压后的 source-only configure 成功，6 个 patch 均识别为已应用；另一份相同 native 源码的解压树完成 `724/724` 编译和链接，生成 `libtilelang.so`、TVM/TVM-FFI 库，实际 import 与 PPU dialect/codegen smoke 为 `9 passed`。
 - 收尾验证中，CI/performance/version 自测为 `144 passed, 25 skipped`；按公共 `ppu-source-only` job 原始命令执行的三组测试合计 `412 passed, 48 skipped`；`git diff --check` 通过。完整 backend 文件另有 2 个既有裸 CUDA target 用例因无 GPU、无法探测 arch 而失败，不计为 PPU 回归。
 - 2026-12-09 完成 common 二次总账：按 fork 基点隔离出 63 个已跟踪生产文件，并区分通用修复、必要并列接入、PPU-only facade 和主线漂移。复核新发现 TVM-FFI callee-output stream/device 恢复缺口、HGRTC HGBIN 状态检查缺失、两处 device-19 fallback 及若干可删减公共差异；这些已列入第 5.8 节，尚未计为修复完成。
+- 2026-12-10 本地 checkpoint `bcc02f25` 已 rebase 到 `origin/dev@e114a917`，新提交为 `65ca3399`。CI 冲突保留 dev 的 PPU 硬件 job 与 NAS 只读修复，并叠加公共 source-only job；合并回归为 `141 passed, 25 skipped`，native 增量重建通过。线上更新需要后续显式授权的 `push --force-with-lease`。
+- 2026-12-10 修复第 5.8 节问题 1–3：TVM-FFI 两条 PPU 输出路径统一 current-stream/device 恢复，HGRTC 完整检查 log/HGBIN 提取状态并独立 binary size，设备探测复用 native Target device type。新增执行合约共 `13 passed`；与现有 executable/完整 target 文件组合为 `49 passed`；最终公共 source-only CI 为 `421 passed, 48 skipped`。
+- 2026-12-10 完成 PPU-only 公共 facade 收敛：swizzle 与五组 pass config 移入 `tilelang.ppu`，公共 `ppu_aiu_load` stub 删除，三个 NVRTC 文件恢复 fork 基线。PPU namespace/SWZL/N8 回归为 `206 passed, 8 skipped`，NVRTC 为 `9 passed, 24 skipped`；新增 min-width、async-copy、reduce projection 聚焦回归为 `7 passed`，autotune 文件为 `6 passed`，新增 CI 选择命令实测 `9 passed`。最终公共 source-only CI 为 `434 passed, 48 skipped`，CI 自测为 `141 passed, 25 skipped`。本轮未 commit 或 push。
 - 仍未执行真实 PPU 单/多设备、多线程、cache/export/autotune、wheel smoke 或内部 runner/NAS 验证；当前 HGRTC device/stream/context 结论仅由 mock 和 source-only 测试支持，不能在 PR 中声明为硬件验证通过。

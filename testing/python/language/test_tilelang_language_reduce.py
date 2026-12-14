@@ -643,7 +643,7 @@ def test_reduce_split_thread_segments(op, lane_width, batch):
     torch.testing.assert_close(kernel(a), _ref(a, op), rtol=0, atol=0)
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("arch", ["ppu_10", "ppu_15"])
 @pytest.mark.parametrize("lane_width", [4, 8])
 def test_reduce_split_thread_segments_ppu_codegen(arch, lane_width):

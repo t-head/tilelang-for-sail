@@ -82,9 +82,10 @@ def get_target_compute_version(target=None):
             raise ValueError(f"Unsupported arch: {arch}")
 
     # 3. PPU device compute version
-    ppu_dev_type = getattr(tvm.ffi.DLDeviceType, "kDLPPU", 19)
-    if tvm.device(ppu_dev_type, 0).exist:
-        raw_version = tvm.device(ppu_dev_type, 0).compute_version
+    ppu_dev_type = Target({"kind": "ppu", "arch": "ppu_10"}).get_target_device_type()
+    ppu_device = tvm.device(ppu_dev_type, 0)
+    if ppu_device.exist:
+        raw_version = ppu_device.compute_version
         ppu_version_map = {
             "8.0": "1.0",
             "8.9": "1.5",

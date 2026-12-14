@@ -10,6 +10,7 @@ The PPU backend is **experimental**. It provides a PPU language dialect, target 
 | Target and manifest | `tilelang/ppu/target.py`, `tilelang/ppu/backend.py` |
 | Pass pipeline | `tilelang/ppu/pipeline.py`, `tilelang/ppu/transform/` |
 | Native lowering | `src/ppu/op/`, `src/ppu/transform/`, `src/ppu/layout/` |
+| PPU-only helpers | `tilelang/ppu/layout.py`, `tilelang/ppu/pass_config.py` |
 | Code generation | `src/ppu/codegen/`, `src/tl_templates/ppu/` |
 | Runtime | `src/ppu/runtime/`, `tilelang/jit/adapter/hgrtc/` |
 
@@ -46,6 +47,8 @@ import tilelang.ppu.language as T
 
 kernel = tilelang.compile(func, target={"kind": "ppu", "arch": "ppu_15"}, execution_backend="tvm_ffi")
 ```
+
+PPU-only layout and pipeline options use `tilelang.ppu.make_ppu_swizzled_layout` and `tilelang.ppu.PassConfigKey`; they are not exported through the common `tilelang.layout` or `tilelang.PassConfigKey` facades.
 
 Architecture aliases are normalized centrally:
 

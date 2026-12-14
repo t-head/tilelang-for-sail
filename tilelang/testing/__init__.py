@@ -222,7 +222,8 @@ def _ppu_device_available() -> bool:
     try:
         import tvm
 
-        device_type = getattr(tvm.ffi.DLDeviceType, "kDLPPU", 19)
+        target = tvm.target.Target({"kind": "ppu", "arch": "ppu_10"})
+        device_type = target.get_target_device_type()
         return bool(tvm.device(device_type, 0).exist)
     except Exception:
         return False

@@ -1,4 +1,5 @@
 import inspect
+from pathlib import Path
 
 import tilelang
 import tilelang.language.common as common
@@ -68,3 +69,25 @@ def test_ppu_reduce_nan_hint_is_recorded():
     )
     assert len(calls) == 3
     assert all(bool(call.annotations["nan_propagate"]) for call in calls)
+
+
+def test_ppu_specific_facades_stay_in_ppu_namespace():
+    assert callable(tilelang.ppu.make_ppu_swizzled_layout)
+    assert not hasattr(tilelang.layout, "make_ppu_swizzled_layout")
+    assert "ppu_aiu_load" in T.__all__
+
+    common_tir_stub = Path(tilelang.__file__).parent / "language" / "tir" / "ir.pyi"
+    assert "def ppu_aiu_load(" not in common_tir_stub.read_text(encoding="utf-8")
+
+
+def test_ppu_pass_configs_use_ppu_namespace():
+    expected = {
+        "TL_DISABLE_AIU_LOWER": "tl.disable_aiu_lower",
+        "TL_DISABLE_LDMAT_SWZL": "tl.disable_ldmat_swzl",
+        "TL_DISABLE_LDMAT_SWZL_COST_MODEL": "tl.disable_ldmat_swzl_cost_model",
+        "TL_PPU_ENABLE_N8_COMPAT": "tl.ppu_enable_n8_compat",
+        "TL_PPU_FORCE_GEMM_N8": "tl.ppu_force_gemm_n8",
+    }
+    for name, value in expected.items():
+        assert getattr(tilelang.ppu.PassConfigKey, name).value == value
+        assert not hasattr(tilelang.PassConfigKey, name)

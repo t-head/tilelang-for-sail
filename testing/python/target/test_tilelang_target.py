@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 import tilelang
+from tilelang import tvm
 from tilelang.backend import get_backend
 from tvm.target import Target
 import tilelang.backend.target as target_registry
@@ -149,6 +150,13 @@ def test_ppu_mbarrier_capability_matches_arch(arch, expected):
     from tilelang.contrib import hgcc
 
     assert hgcc.have_mbarrier(Target({"kind": "ppu", "arch": arch})) is expected
+
+
+@pytest.mark.parametrize("arch", ["ppu_10", "ppu_15"])
+def test_ppu_async_copy_capability_uses_registered_target(arch):
+    has_async_copy = tvm.ffi.get_global_func("tl.TargetHasAsyncCopy")
+    assert has_async_copy(Target({"kind": "ppu", "arch": arch}))
+    assert not has_async_copy(Target("llvm"))
 
 
 def test_backend_module_resolves_execution_policy():

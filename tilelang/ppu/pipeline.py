@@ -45,8 +45,8 @@ def _lower_tile_op_with_swzl_cost_model(mod: IRModule) -> IRModule:
     """Apply one function-wide FP8 SWZL decision before LowerTileOp."""
     pass_ctx = tilelang.transform.get_pass_context()
     config = pass_ctx.config
-    cost_model_disabled = bool(config.get(tilelang.PassConfigKey.TL_DISABLE_LDMAT_SWZL_COST_MODEL, False))
-    explicitly_disabled = bool(config.get(tilelang.PassConfigKey.TL_DISABLE_LDMAT_SWZL, False))
+    cost_model_disabled = bool(config.get(tilelang.ppu.PassConfigKey.TL_DISABLE_LDMAT_SWZL_COST_MODEL, False))
+    explicitly_disabled = bool(config.get(tilelang.ppu.PassConfigKey.TL_DISABLE_LDMAT_SWZL, False))
     lower_tile_op = tilelang.ppu.transform.LowerTileOp()
     if cost_model_disabled or explicitly_disabled:
         return lower_tile_op(mod)
@@ -68,7 +68,7 @@ def _lower_tile_op_with_swzl_cost_model(mod: IRModule) -> IRModule:
         return lower_tile_op(mod)
 
     nested_config = dict(config)
-    nested_config[tilelang.PassConfigKey.TL_DISABLE_LDMAT_SWZL.value] = True
+    nested_config[tilelang.ppu.PassConfigKey.TL_DISABLE_LDMAT_SWZL.value] = True
     context_args = {
         "opt_level": pass_ctx.opt_level,
         "config": nested_config,
