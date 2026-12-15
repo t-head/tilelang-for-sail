@@ -1228,10 +1228,14 @@ jobs:
             unset PIP_INDEX_URL
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
             source /usr/local/PPU_SDK/envsetup.sh
+            # GCC's -fuse-ld=lld looks for ld.lld, but the SDK only ships the generic lld driver.
+            if [ -x /usr/local/PPU_SDK/bin/lld ] && [ ! -e /usr/local/PPU_SDK/bin/ld.lld ]; then
+              ln -sf /usr/local/PPU_SDK/bin/lld /usr/local/PPU_SDK/bin/ld.lld
+            fi
 
             # ---- Build tilelang wheel ----
             pip install wheel build setuptools cython packaging 'setuptools==68.1.2'
-            NO_VERSION_LABEL=OFF NO_GIT_VERSION=1 python -m build --wheel || { echo "[FATAL] tilelang wheel build failed"; exit 1; }
+            NO_VERSION_LABEL=OFF NO_GIT_VERSION=1 python -m build --wheel -C cmake.define.USE_PPU=ON || { echo "[FATAL] tilelang wheel build failed"; exit 1; }
 
             # ---- Install PPU-specific dependencies ----
             pip install pytest==9.0.0 pyyaml==6.0.3 junit-xml

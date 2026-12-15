@@ -638,6 +638,10 @@ jobs:
             git config --global --add safe.directory '*'
 
             source /usr/local/PPU_SDK/envsetup.sh
+            # GCC's -fuse-ld=lld looks for ld.lld, but the SDK only ships the generic lld driver.
+            if [ -x /usr/local/PPU_SDK/bin/lld ] && [ ! -e /usr/local/PPU_SDK/bin/ld.lld ]; then
+              ln -sf /usr/local/PPU_SDK/bin/lld /usr/local/PPU_SDK/bin/ld.lld
+            fi
             unset PIP_INDEX_URL
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
 

@@ -311,6 +311,10 @@ jobs:
             # PPU SDK is pre-installed in the docker image
             source /usr/local/PPU_SDK/envsetup.sh
             echo "[INFO] PPU_SDK=$PPU_SDK"
+            # GCC's -fuse-ld=lld looks for ld.lld, but the SDK only ships the generic lld driver.
+            if [ -x /usr/local/PPU_SDK/bin/lld ] && [ ! -e /usr/local/PPU_SDK/bin/ld.lld ]; then
+              ln -sf /usr/local/PPU_SDK/bin/lld /usr/local/PPU_SDK/bin/ld.lld
+            fi
 
             # ── Uninstall any image-bundled tilelang before building from source ──
             echo "[INFO] tilelang-related packages before uninstall:"; pip list 2>/dev/null | grep -i tilelang || true
