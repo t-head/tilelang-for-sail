@@ -87,6 +87,7 @@ def test_ppu_pass_configs_use_ppu_namespace():
         "TL_DISABLE_LDMAT_SWZL_COST_MODEL": "tl.disable_ldmat_swzl_cost_model",
         "TL_PPU_ENABLE_N8_COMPAT": "tl.ppu_enable_n8_compat",
         "TL_PPU_FORCE_GEMM_N8": "tl.ppu_force_gemm_n8",
+        "TL_PPU_COMPILER": "tl.ppu_compiler",
     }
     for name, value in expected.items():
         assert getattr(tilelang.ppu.PassConfigKey, name).value == value

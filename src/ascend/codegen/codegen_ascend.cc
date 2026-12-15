@@ -2566,6 +2566,10 @@ void CodeGenTileLangAscend::VisitExpr_(const CallNode *op, std::ostream &os) {
              op->op.same_as(tl::atomic_add_ret_elem_op()) ||
              op->op.same_as(tl::atomic_max_ret_elem_op()) ||
              op->op.same_as(tl::atomic_min_ret_elem_op())) {
+    const std::string scope = tl::GetAtomicScope(op);
+    ICHECK(scope == "device")
+        << "Ascend atomic operations support device scope only, got scope=\""
+        << scope << "\"; block and system scope require the PPU backend";
     ICHECK(op->args.size() == 2 || op->args.size() == 3)
         << "Ascend scalar atomic ops expect (ptr, value[, memory_order])";
     const char *fn = nullptr;

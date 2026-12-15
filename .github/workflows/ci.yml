@@ -958,8 +958,12 @@ jobs:
         run: |
           uv venv --system-site-packages .venv
           source .venv/bin/activate
-          uv pip install -r requirements-dev.txt -r requirements.txt pytest
+          uv pip install --python .venv/bin/python -r requirements-dev.txt -r requirements.txt pytest
+          # cmake runs directly here, so FindZ3 needs z3 in the active venv (no PEP 517 build isolation)
+          uv pip install --python .venv/bin/python 'z3-solver>=4.13.0,<4.15.5'
           cmake -S . -B build \
+            -DPython3_EXECUTABLE="$PWD/.venv/bin/python" \
+            -DPython_EXECUTABLE="$PWD/.venv/bin/python" \
             -DUSE_PPU=ON \
             -DPPU_SDK_ROOT=/nonexistent \
             -DUSE_CUDA=OFF \

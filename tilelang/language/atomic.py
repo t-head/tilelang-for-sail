@@ -241,7 +241,8 @@ def atomic_add(
             hints ride through this dict; the CUDA dialect (``tilelang.cuda.language.atomic_add``)
             exposes ``use_tma`` (sm90+ TMA cp.reduce) as a typed keyword instead.
         scope (str): Memory visibility scope: ``"device"`` (default), ``"block"``, or ``"system"``.
-            Block and system scope currently require the PPU backend and scalar operands.
+            Block and system scope are implemented by the PPU backend only and
+            require scalar operands.
             Both scopes support 32/64-bit integer and floating-point types, including
             ``return_prev=True``.
             Initialize global 64-bit integer counters before kernel launch or with
@@ -288,7 +289,7 @@ def atomic_add(
     _validate_memory_scope(scope)
     if scope in ("block", "system"):
         if src_extent is not None or dst_extent is not None:
-            raise NotImplementedError(f"PPU {scope} scope is supported only for scalar atomic_add")
+            raise NotImplementedError(f"{scope} scope is supported only for scalar atomic_add")
         memory_order_id = _get_memory_order_id("atomic_add", "relaxed" if memory_order is None else memory_order, _ATOMIC_ADD_MEMORY_ORDERS)
         return T.call_intrin(
             dst.dtype if return_prev else "handle",
@@ -434,7 +435,7 @@ def atomic_load(
     memory_order selects the ordering and must be one of: "relaxed", "consume", "acquire",
     or "seq_cst" (default).
     scope may be "device" (default), "block", or "system";
-    block and system scope currently require the PPU backend.
+    block and system scope are implemented by the PPU backend only.
     System scope supports 32/64-bit integer and floating-point types.
 
     Raises:
@@ -502,7 +503,7 @@ def atomic_store(
             or "seq_cst". Defaults to "seq_cst".
             The name is mapped to an internal numeric ID used by the underlying runtime.
         scope (str): Memory visibility scope: ``"device"`` (default), ``"block"``, or ``"system"``.
-            Block and system scope currently require the PPU backend.
+            Block and system scope are implemented by the PPU backend only.
             System scope supports 32/64-bit integer and floating-point types.
 
     Returns:

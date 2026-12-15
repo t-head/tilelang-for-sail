@@ -4,6 +4,14 @@ from enum import Enum
 class PassConfigKey(str, Enum):
     """Pass configuration keys owned by the PPU target pipeline."""
 
+    TL_PPU_COMPILER = "tl.ppu_compiler"
+    """PPU device compiler for the TVM-FFI and Hgrtc execution backends: "hgcc" or "hgrtc".
+
+    Default: "hgcc". "hgrtc" compiles in-process through the PPU SDK's
+    libhgrtc.so instead of spawning hgcc, and needs the SDK's device-side
+    standard library headers (targets/x86_64-linux/include/hggc/std).
+    """
+
     TL_DISABLE_AIU_LOWER = "tl.disable_aiu_lower"
     """Disable PPU AIU global->swizzled-shared bulk copy lowering. Default: True"""
 

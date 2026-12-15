@@ -27,6 +27,7 @@ from types import ModuleType
 from tvm.target import Target
 
 from tilelang.jit.adapter.libgen import LibraryGenerator
+from tilelang.ppu.pass_config import PassConfigKey as PPUPassConfigKey
 from tilelang.transform import PassConfigKey
 
 logger = logging.getLogger(__name__)
@@ -210,7 +211,7 @@ class HGRTCLibraryGenerator(LibraryGenerator):
     def compile_lib(self, timeout: float | None = None):
         """Compile PPU device source to .hgbin and write output files.
 
-        hgcc is spawned by default; pass_configs={PassConfigKey.TL_PPU_COMPILER:
+        hgcc is spawned by default; pass_configs={PPUPassConfigKey.TL_PPU_COMPILER:
         "hgrtc"} compiles in-process instead (see tilelang/contrib/hgrtc.py).
 
         Output artifacts (all in temp directory):
@@ -228,7 +229,7 @@ class HGRTCLibraryGenerator(LibraryGenerator):
         from tilelang.contrib import hgcc, hgrtc
 
         cfg = self.pass_configs or {}
-        compiler = str(cfg.get(PassConfigKey.TL_PPU_COMPILER, "hgcc"))
+        compiler = str(cfg.get(PPUPassConfigKey.TL_PPU_COMPILER, "hgcc"))
         if compiler == "hgrtc":
             compile_fn = hgrtc.compile_ppu
         elif compiler == "hgcc":
