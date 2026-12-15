@@ -1038,13 +1038,13 @@ class TestWorkflowYAML:
         return state
 
     def test_triggers(self):
-        """Workflow triggers on @ppu-regression comments and curated dev pushes."""
+        """Workflow triggers only on @ppu-regression issue comments."""
         # PyYAML parses bare 'on:' as boolean True key
         on = self.wf.get("on") or self.wf.get(True)
         assert on is not None, "No 'on' trigger block found"
-        assert set(on) == {"issue_comment", "workflow_dispatch"}
+        assert set(on) == {"issue_comment"}
         assert on["issue_comment"] == {"types": ["created"]}
-        assert on["workflow_dispatch"] is None
+        assert "workflow_dispatch" not in on
         assert "pull_request" not in on
         assert "push" not in on
 
@@ -1095,8 +1095,8 @@ class TestWorkflowYAML:
         resolve_if = str(resolve["if"])
         assert "@ppu-regression" in resolve_if
         assert "github.event_name == 'issue_comment'" in resolve_if
-        assert "github.event_name == 'workflow_dispatch'" in resolve_if
-        assert "refs/heads/dev" in resolve_if
+        assert "workflow_dispatch" not in resolve_if
+        assert "refs/heads/dev" not in resolve_if
         assert set(resolve["outputs"]) == {
             "pr_number",
             "base_ref",
@@ -1854,16 +1854,14 @@ class TestWorkflowYAML:
     # repository, and staging branch, and shares no state with issue_comment.
     # -------------------------------------------------------------------
 
-    def test_push_trigger_is_restricted_to_curated_staging_branch(self):
+    def test_trigger_is_limited_to_issue_comment(self):
         on = self.wf.get("on") or self.wf.get(True)
-        assert on["workflow_dispatch"] is None
+        assert set(on) == {"issue_comment"}
+        assert "workflow_dispatch" not in on
+        assert "push" not in on
         resolve_if = str(self.wf["jobs"]["resolve-pr"]["if"])
-        for required in (
-            "github.event_name == 'workflow_dispatch'",
-            "github.repository == 't-head/tilelang-for-sail'",
-            "github.ref == 'refs/heads/dev'",
-        ):
-            assert required in resolve_if
+        assert "github.event_name == 'issue_comment'" in resolve_if
+        assert "workflow_dispatch" not in resolve_if
 
     def test_push_resolver_revalidates_ref_and_requires_unique_open_pr_and_matching_head_sha(self):
         resolve_text = str(self.wf["jobs"]["resolve-pr"])

@@ -541,7 +541,7 @@ Ascend 主线采用单一 fat wheel：Python backend/templates 随 wheel 发布�
 - 完整 PPU 性能 CI 自测为 `127 passed, 25 skipped`，timeout/JUnit 自测为 `5 passed`；已同步当前触发器和 `ppu-source-only` job 断言，不再要求旧的内部 `ppu-tests` job。
 - 已删除重复的 PPU dialect 文件，并将 PPU atomic 文件裁剪为仅保留独有的 runtime min/max、addx4 用例；共享 atomic/dialect 断言不再双份维护。
 - 自定义 runner 已移除 AIU 静态 collect-ignore，纳入根目录 CI/version 自测，零收集返回失败，缺 skip 文件在 CI 中 fail-closed，JUnit 保留 skipped testcase/count 和 partial skip 列表；新增回归后 `test_ci_timeout_reporting.py` 为 `11 passed`。
-- 已删除 build matrix 的临时 push 分支触发，perf bot 改为仅允许 `dev` 上的 `workflow_dispatch`；内部 `cluster-run` 和 publish reusable workflow 固定到 `40165c945cba33ac7b16b41c4485fe53b68f581f`，远程 Git 认证不再把 token 拼进 URL。性能 CI 全套自测仍为 `127 passed, 25 skipped`，build matrix 安全自测为 `3 passed`。
+- 已删除 build matrix 的临时 push 分支触发；perf bot 移除 `push`/`workflow_dispatch` 触发器，仅保留 `@ppu-regression` 评论触发，避免在默认分支 cache 可写上下文执行 PR head 代码；内部 `cluster-run` 和 publish reusable workflow 固定到 `40165c945cba33ac7b16b41c4485fe53b68f581f`，远程 Git 认证不再把 token 拼进 URL。性能 CI 全套自测仍为 `127 passed, 25 skipped`，build matrix 安全自测为 `3 passed`。
 - 已补齐 PPU backend registry、target/arch、安装/source-only 构建和 PPU 指南文档，README 与 CONTRIBUTING 恢复主线版本，支持级别标为 Experimental；ACTLIZE 的 BSD-3/MIT 完整许可文本已加入 `THIRDPARTYNOTICES.txt`。
 - 2026-12-09 完成 sdist gitlink 收尾：patch helper 在 apply 子进程中使用临时 `GIT_DIR` 和显式 `GIT_WORK_TREE`，避免文本形式但失效的 submodule `.git` 文件重定向仓库发现；不会删除或改写该文件。覆盖 fresh apply、幂等、preflight、partial/unexpected content 和 gitlink 的回归为 `6 passed`。
 - pre-commit 的 trailing-whitespace/EOF fixer 已排除 `cmake/patches/**/*.patch`，防止统一 diff 被自动改写；所有变更及新增文件的 pre-commit 检查通过。sdist exclude 增加 `build/**`，最终归档不再混入本地构建或验证目录。
