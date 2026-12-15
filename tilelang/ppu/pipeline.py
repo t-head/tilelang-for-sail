@@ -125,6 +125,9 @@ def PPUPassPipelineBodyPrologue(mod: IRModule, target: Target) -> IRModule:
     mod = tilelang.transform.VerifyReducerEpoch()(mod)
     mod = tilelang.transform.VerifyBufferInit()(mod)
 
+    # @PPU-specific: split eligible producer copies before layout inference.
+    mod = tilelang.ppu.transform.ProducerConsumerWarpSpecialized()(mod)
+
     # Normalize if-without-else wrappers before pipeline planning. This keeps
     # pipeline body extraction focused on canonical SeqStmt bodies.
     mod = tilelang.transform.IfStmtBinding()(mod)
@@ -207,6 +210,7 @@ def PPUPassPipelineBody(mod: IRModule, target: Target) -> IRModule:
             f"architecture. Use __syncthreads() or named barriers for pre-PPU1.5 "
             f"targets."
         )
+    mod = tilelang.ppu.transform.LowerSharedBarrier()(mod)
 
     mod = tilelang.transform.HoistGlobalBufferAllocations()(mod)
     mod = tilelang.transform.LowerOpaqueBlock()(mod)

@@ -41,6 +41,7 @@ ROCM_ONLY_NAMES = {
 
 
 def test_ppu_language_composes_common_and_supported_intrinsics():
+    from tilelang.cuda import language as cuda_language
     from tilelang.ppu import language as T
 
     assert T.__tilelang_dialect__ == "ppu"
@@ -50,7 +51,13 @@ def test_ppu_language_composes_common_and_supported_intrinsics():
     assert T.copy is not T_comm.copy
     assert set(T.__all__) >= PPU_ONLY_TIR_EXPORTS
     assert {"ptx_ldmatrix", "ptx_mma", "ptx_mma_sp"} <= set(T.__all__)
-    assert (CUDA_ONLY_NAMES - {"rng_init", "pdl_trigger"}).isdisjoint(T.__all__)
+    shared_ws_exports = {"ws", "WarpSpecialize", "WarpSpecializeFrame"}
+    shared_barrier_exports = {"barrier_arrive", "barrier_wait", "mbarrier_arrive", "mbarrier_wait_parity"}
+    assert shared_ws_exports | shared_barrier_exports <= set(T.__all__)
+    assert (CUDA_ONLY_NAMES - {"rng_init", "pdl_trigger", "ws"}).isdisjoint(T.__all__)
+    assert {"setmaxnreg", "set_max_nreg"}.isdisjoint(T.__all__)
+    for name in shared_ws_exports:
+        assert getattr(T, name) is getattr(cuda_language, name)
     assert ROCM_ONLY_NAMES.isdisjoint(T.__all__)
     assert METAL_ONLY_TIR_EXPORTS.isdisjoint(T.__all__)
     for name in PPU_ONLY_TIR_EXPORTS:

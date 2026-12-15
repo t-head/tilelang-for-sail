@@ -83,6 +83,9 @@ class PassConfigKey(str, Enum):
     TL_DISABLE_WARP_SPECIALIZED = "tl.disable_warp_specialized"
     """Disable warp specialization optimization. Default: False"""
 
+    TL_PPU_WS_PRODUCER_THREADS = "tl.ppu_ws_producer_threads"
+    """PPU automatic WS producer threads: 32 or 64. Default: 0 (match consumers)."""
+
     TL_ENABLE_AUTO_SCHEDULE = "tl.enable_auto_schedule"
     """Enable Ascend auto scheduling. Default: True."""
 

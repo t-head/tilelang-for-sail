@@ -99,6 +99,41 @@ def _count_ppu_uniform_calls(expr):
     return found[0]
 
 
+def _evaluate_predicate(expr, thread_var, lane):
+    if isinstance(expr, Var):
+        assert expr.same_as(thread_var)
+        return lane
+    if isinstance(expr, IntImm):
+        return int(expr.value)
+    if isinstance(expr, Call):
+        if expr.op.name == "tl.ppu_to_uniform_b32":
+            return _evaluate_predicate(expr.args[0], thread_var, lane)
+        assert expr.op.name == "tirx.bitwise_and"
+        return _evaluate_predicate(expr.args[0], thread_var, lane) & _evaluate_predicate(expr.args[1], thread_var, lane)
+    operations = {
+        tirx.Add: lambda a, b: a + b,
+        tirx.Sub: lambda a, b: a - b,
+        FloorDiv: lambda a, b: a // b,
+        FloorMod: lambda a, b: a % b,
+        tirx.LT: lambda a, b: a < b,
+        tirx.GE: lambda a, b: a >= b,
+        tirx.GT: lambda a, b: a > b,
+        tirx.And: lambda a, b: a and b,
+        tirx.Or: lambda a, b: a or b,
+    }
+    return operations[type(expr)](
+        _evaluate_predicate(expr.a, thread_var, lane),
+        _evaluate_predicate(expr.b, thread_var, lane),
+    )
+
+
+def _assert_predicate_equivalent(before, after, thread_var, thread_extent):
+    for lane in range(thread_extent):
+        assert bool(_evaluate_predicate(before, thread_var, lane)) == bool(_evaluate_predicate(after, thread_var, lane)), (
+            f"Changed predicate at thread {lane}"
+        )
+
+
 class TestInjectPpuUniform:
     """Test suite for the InjectPpuUniform pass."""
 
@@ -291,6 +326,44 @@ class TestInjectPpuUniform:
         assert _has_ppu_to_uniform_b32(result.body)
         # Both conjuncts should be rewritten (And of two ppu_to_uniform_b32 comparisons)
         assert isinstance(cond, tirx.And)
+
+    def test_ws_style_or_rewrites_each_group_range(self):
+        """Non-consecutive T.ws groups produce an Or of two And range guards."""
+        func = _make_func_with_guard(
+            lambda tx: tirx.Or(
+                tirx.And(tirx.GE(tx, IntImm("int32", 0)), tirx.LT(tx, IntImm("int32", 128))),
+                tirx.And(tirx.GE(tx, IntImm("int32", 256)), tirx.LT(tx, IntImm("int32", 384))),
+            ),
+            thread_extent=384,
+        )
+        result = _apply_pass(func)
+        before = _get_if_condition(func)
+        after = _get_if_condition(result)
+
+        assert isinstance(after, tirx.Or)
+        assert _count_ppu_uniform_calls(after) == 3
+        tvm.ir.assert_structural_equal(before.a.a, after.a.a)
+        _assert_predicate_equivalent(before, after, func.body.node.var, 384)
+
+    def test_nested_and_or_rewrites_leaves_and_preserves_unknown_leaf(self):
+        func = _make_func_with_guard(
+            lambda tx: tirx.And(
+                tirx.Or(tirx.GE(tx, IntImm("int32", 128)), tirx.LT(tx, IntImm("int32", 32))),
+                tirx.Or(
+                    tirx.And(tirx.GE(tx, IntImm("int32", 256)), tirx.LT(tx, IntImm("int32", 384))),
+                    tirx.GT(tx, IntImm("int32", 192)),
+                ),
+            ),
+            thread_extent=384,
+        )
+        result = _apply_pass(func)
+        before = _get_if_condition(func)
+        after = _get_if_condition(result)
+
+        assert isinstance(after, tirx.And)
+        assert _count_ppu_uniform_calls(after) == 4
+        tvm.ir.assert_structural_equal(before.b.b, after.b.b)
+        _assert_predicate_equivalent(before, after, func.body.node.var, 384)
 
     def test_mod64_lt_16_not_aligned(self):
         """(tx % 64) < 16 → unchanged (16 * 1 = 16, 16 % 32 != 0)"""

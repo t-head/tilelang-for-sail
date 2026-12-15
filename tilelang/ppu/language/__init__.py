@@ -11,6 +11,8 @@ from tilelang.language.builtin import (  # noqa: F401
     __ldg,
     annotate_consumer_reg_alloc,
     annotate_producer_reg_dealloc,
+    barrier_arrive,
+    barrier_wait,
     disable_warp_group_reg_alloc,
     get_lane_idx,
     get_warp_group_idx,
@@ -25,6 +27,8 @@ from tilelang.language.builtin import (  # noqa: F401
     lds64,
     match_all_sync,
     match_any_sync,
+    mbarrier_arrive,
+    mbarrier_wait_parity,
     named_barrier_arrive,
     no_set_max_nreg,
     shuffle_elect,
@@ -36,6 +40,7 @@ from tilelang.language.builtin import (  # noqa: F401
     sts32,
     sts64,
 )
+from tilelang.cuda.language.warpgroup import WarpSpecialize, WarpSpecializeFrame, ws  # noqa: F401
 from tilelang.ppu.intrinsics import get_swizzle_layout, make_mma_swizzle_layout  # noqa: F401
 
 # The PPU dialect shadows a handful of common constructs with versions that
@@ -84,6 +89,8 @@ _PPU_API_ALL = (
     "Kernel",
     "Parallel",
     "Unroll",
+    "WarpSpecialize",
+    "WarpSpecializeFrame",
     "__cos",
     "__exp",
     "__exp10",
@@ -96,6 +103,8 @@ _PPU_API_ALL = (
     "annotate_min_blocks_per_sm",
     "annotate_consumer_reg_alloc",
     "annotate_producer_reg_dealloc",
+    "barrier_arrive",
+    "barrier_wait",
     "clamp_symmetric",
     "copy",
     "fast_rcp",
@@ -128,6 +137,8 @@ _PPU_API_ALL = (
     "make_mma_swizzle_layout",
     "match_all_sync",
     "match_any_sync",
+    "mbarrier_arrive",
+    "mbarrier_wait_parity",
     "named_barrier_arrive",
     "no_set_max_nreg",
     "reduce_absmax",
@@ -142,6 +153,7 @@ _PPU_API_ALL = (
     "sts32",
     "sts64",
     "unroll",
+    "ws",
 )
 
 __tilelang_dialect__ = "ppu"

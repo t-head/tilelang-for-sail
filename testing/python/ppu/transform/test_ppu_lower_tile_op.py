@@ -614,7 +614,7 @@ def test_ppu_thread_index_without_binding_has_ground_predicates(target_kind):
     _assert_no_unexpected_free_vars(lowered)
 
 
-@pytest.mark.parametrize("thread_min, thread_extent", [(0, 128), (32, 32)])
+@pytest.mark.parametrize("thread_min, thread_extent", [(0, 128), (128, 128), (32, 32)])
 def test_ppu_thread_index_predicate_uses_real_binding_and_bounds(thread_min, thread_extent):
     target = tvm.target.Target({"kind": "ppu", "arch": "ppu_15"})
     loop_layout = T.Fragment((8,), forward_thread_fn=lambda i: i, forward_index_fn=lambda i: 0)
@@ -622,7 +622,7 @@ def test_ppu_thread_index_predicate_uses_real_binding_and_bounds(thread_min, thr
     @T.prim_func
     def before(A: T.Tensor((8,), "int32"), B: T.Tensor((8,), "int32")):
         T.func_attr({"global_symbol": "main", "target": target})
-        tx = T.launch_thread("threadIdx.x", 128)
+        tx = T.launch_thread("threadIdx.x", 256)
         if tx >= thread_min and tx < thread_min + thread_extent:
             for i in T.Parallel(8, annotations={"parallel_loop_layout": loop_layout}):
                 B[i] = A[i] + 1

@@ -18,6 +18,7 @@ using namespace tirx;
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableAIULower, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzl, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzlCostModel, Bool);
+TVM_REGISTER_PASS_CONFIG_OPTION(kPPUWSProducerThreads, Integer);
 
 // tl.clamp_symmetric (registered by the CUDA op set, whose builtin.h this
 // file's header includes) intentionally keeps no ppu.FLowerIntrinsic

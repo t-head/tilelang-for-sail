@@ -63,6 +63,74 @@ using namespace ffi;
 
 namespace {
 
+// Tile-op and Parallel layouts cannot represent holes in a non-consecutive WS
+// thread range.
+void ValidateNonContiguousWarpSpecialization(const Stmt &stmt,
+                                             bool automatic_thread_sync) {
+  std::unordered_set<const VarNode *> shared_data;
+  PostOrderVisit(stmt, [&](const ObjectRef &node) {
+    if (const auto *block = node.as<SBlockNode>()) {
+      for (const Buffer &buffer : block->alloc_buffers) {
+        if (IsSharedBuffer(buffer)) {
+          shared_data.insert(buffer->data.get());
+        }
+      }
+    } else if (const auto *alloc = node.as<AllocBufferNode>()) {
+      if (IsSharedBuffer(alloc->buffer)) {
+        shared_data.insert(alloc->buffer->data.get());
+      }
+    }
+  });
+
+  PostOrderVisit(stmt, [&](const ObjectRef &node) {
+    const auto *if_node = node.as<IfThenElseNode>();
+    if (if_node == nullptr || !if_node->condition.as<OrNode>()) {
+      return;
+    }
+    const auto *attr = if_node->then_case.as<AttrStmtNode>();
+    if (attr == nullptr || attr->attr_key != "warp_specialize") {
+      return;
+    }
+    bool requires_contiguous_threads = false;
+    bool has_shared_access = false;
+    PostOrderVisit(if_node->then_case, [&](const ObjectRef &child) {
+      if (const auto *loop = child.as<ForNode>()) {
+        requires_contiguous_threads =
+            requires_contiguous_threads || loop->kind == ForKind::kParallel;
+        return;
+      }
+      if (const auto *load = child.as<BufferLoadNode>()) {
+        has_shared_access = has_shared_access || IsSharedBuffer(load->buffer);
+        return;
+      }
+      if (const auto *store = child.as<BufferStoreNode>()) {
+        has_shared_access = has_shared_access || IsSharedBuffer(store->buffer);
+        return;
+      }
+      if (const auto *var = child.as<VarNode>()) {
+        has_shared_access = has_shared_access || shared_data.count(var);
+        return;
+      }
+      const auto *call = child.as<CallNode>();
+      if (call == nullptr) {
+        return;
+      }
+      if (const auto *op = call->op.as<OpNode>()) {
+        requires_contiguous_threads =
+            requires_contiguous_threads || op->name.find("tl.tileop.") == 0;
+      }
+    });
+    ICHECK(!requires_contiguous_threads)
+        << "Non-consecutive T.ws groups only support plain statements on PPU; "
+           "tile ops and T.Parallel require a single contiguous warp-group "
+           "range";
+    ICHECK(!automatic_thread_sync || !has_shared_access)
+        << "Non-consecutive T.ws groups cannot contain shared accesses when "
+           "automatic thread storage synchronization is enabled; use a "
+           "contiguous range or set tl.disable_thread_storage_sync=true";
+  });
+}
+
 static std::string NextUniqueId() {
   static std::atomic<int64_t> counter{0};
   int64_t id = counter.fetch_add(1, std::memory_order_relaxed);
@@ -1746,6 +1814,11 @@ private:
 tvm::transform::Pass PpuLayoutInference() {
   using namespace tirx::transform;
   auto pass_func = [=](PrimFunc f, const IRModule &m, const PassContext &ctx) {
+    bool disable_thread_sync =
+        ctx->GetConfig<Bool>(kDisableThreadStorageSync, Bool(false))
+            .value()
+            ->value;
+    ValidateNonContiguousWarpSpecialization(f->body, !disable_thread_sync);
     // Substitute may flip kPpuForceGemmN8 in the shared PassContext;
     // restore the saved value after each function on both exit paths.
     tvm::transform::PassContext pass_ctx =
