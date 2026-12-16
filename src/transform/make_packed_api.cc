@@ -465,8 +465,7 @@ MakePackedAPI(PrimFunc func,
     // it before processing tensors, including signatures with host buffers
     // first or with no device-resident tensor at all. PPU keeps its own
     // device type and reads the HGGC current device.
-    const char *current_device_func =
-        CurrentDeviceFuncName(target_device_type);
+    const char *current_device_func = CurrentDeviceFuncName(target_device_type);
     binder.Bind(device_id,
                 Call(DataType::Int(32), builtin::tvm_call_packed(),
                      {StringImm(current_device_func)}),

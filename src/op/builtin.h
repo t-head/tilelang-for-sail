@@ -527,7 +527,8 @@ TVM_DLL const Op &atomic_store_elem_op();
 /*! \brief Atomic add/load/store scope; defaults to device for other calls. */
 std::string GetAtomicScope(const tirx::CallNode *call);
 
-/*! \brief Reject non-device-scope atomics in backends that only implement device scope. */
+/*! \brief Reject non-device-scope atomics in backends that only implement
+ * device scope. */
 void EnsureDeviceAtomicScope(const tirx::CallNode *call, const char *backend);
 
 /*!
