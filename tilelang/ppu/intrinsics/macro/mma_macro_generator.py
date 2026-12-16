@@ -1667,7 +1667,7 @@ class PPUTensorCoreIntrinEmitter(TensorCoreIntrinEmitter):
             SFA_local_buf,
             SFB_local_buf,
         ):
-            T.ptx_mma_scaled(
+            T.tix_mma_scaled(
                 accum_dtype,
                 mma_prefix,
                 "row",
@@ -1830,7 +1830,7 @@ class PPUTensorCoreIntrinEmitter(TensorCoreIntrinEmitter):
 
             @T.macro
             def _atom_mma(A_local_buf, B_local_buf, C_local_buf):
-                T.ptx_mma_scaled(
+                T.tix_mma_scaled(
                     accum_dtype,
                     mma_prefix,
                     "row",

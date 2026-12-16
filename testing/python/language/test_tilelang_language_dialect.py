@@ -285,7 +285,7 @@ def test_ppu_intrinsics_construct_registered_ops():
     assert swizzle.op.name == "tl.tix_ldmatrix_swzl"
     aiu = T.ppu_aiu_load(pointer, pointer, 32, 32, 16, 16, 64, 0, 0, 0)
     assert aiu.op.name == "tl.ppu_aiu_load"
-    scaled = T.ptx_mma_scaled(
+    scaled = T.tix_mma_scaled(
         "m16n16k32",
         "row",
         "col",
