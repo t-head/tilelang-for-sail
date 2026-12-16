@@ -263,6 +263,14 @@ std::string GetAtomicScope(const CallNode *call) {
   return scope->value;
 }
 
+void EnsureDeviceAtomicScope(const CallNode *call, const char *backend) {
+  const std::string scope = GetAtomicScope(call);
+  ICHECK(scope == "device")
+      << "Non-device-scope atomics are not implemented by the " << backend
+      << " backend (got scope=\"" << scope
+      << "\"); block and system scope require the PPU backend";
+}
+
 TIR_DEFINE_TL_BUILTIN(atomic_or_elem_op)
     .set_num_inputs(3)
     .set_attr<TCallEffectKind>("TCallEffectKind",
