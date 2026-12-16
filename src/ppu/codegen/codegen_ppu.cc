@@ -5059,6 +5059,72 @@ void CodeGenTileLangPPU::VisitExpr_(const ShuffleNode *op,
     return;
   }
 
+  // Packed 4-bit vectors live inside opaque integer/vector carriers (int8_t,
+  // int16_t, int, int2, int4, longlong4) whose lane extraction in
+  // PrintVecElemLoad takes the address of the carrier.  CodeGenC's fallback
+  // passes raw rvalue expressions like `(tl_pack_int4x4(...))` directly to
+  // PrintVecElemLoad (illegal `&` on rvalue), subscripts multi-vector sources
+  // with `vec[i]`, and emits undeclared `make_<carrier>(...)` for lanes > 4.
+  // Bind every packed 4-bit vector source to an SSA lvalue first, extract
+  // lanes through PrintVecElemLoad, and assemble wide results via a temporary.
+  auto is_packed_int4_vec = [](DataType dt) {
+    return (dt.is_int() || dt.is_uint()) && dt.bits() == 4 && dt.lanes() > 1;
+  };
+  bool has_packed_int4_vec_src = false;
+  for (const PrimExpr &vec : op->vectors) {
+    if (is_packed_int4_vec(vec.dtype())) {
+      has_packed_int4_vec_src = true;
+      break;
+    }
+  }
+  if (has_packed_int4_vec_src || is_packed_int4_vec(t)) {
+    std::vector<std::string> concat_vec;
+    for (const PrimExpr &vec : op->vectors) {
+      if (vec.dtype().lanes() == 1) {
+        concat_vec.push_back(PrintExpr(vec));
+      } else {
+        std::string vec_id = SSAGetID(PrintExpr(vec), vec.dtype());
+        for (int j = 0; j < vec.dtype().lanes(); ++j) {
+          std::ostringstream s;
+          PrintVecElemLoad(vec_id, vec.dtype(), j, s);
+          concat_vec.push_back(s.str());
+        }
+      }
+    }
+    auto get_index = [&](const PrimExpr &idx) -> int64_t {
+      ICHECK(idx->IsInstance<IntImmNode>())
+          << "ShuffleNode indices must be constants at codegen time, got "
+          << idx;
+      int64_t k = Downcast<IntImm>(idx)->value;
+      ICHECK_GE(k, 0);
+      ICHECK_LT(k, static_cast<int64_t>(concat_vec.size()));
+      return k;
+    };
+    if (op->indices.size() == 1) {
+      os << concat_vec[get_index(op->indices[0])];
+    } else if (t.lanes() == 2 || t.lanes() == 4) {
+      PrintVecConstructor(t, os);
+      os << '(';
+      for (size_t i = 0; i < op->indices.size(); ++i) {
+        if (i != 0)
+          os << ", ";
+        os << concat_vec[get_index(op->indices[i])];
+      }
+      os << ')';
+    } else {
+      std::string result = name_supply_->FreshName("_");
+      this->PrintIndent();
+      this->PrintType(t, stream);
+      stream << ' ' << result << ";\n";
+      for (size_t i = 0; i < op->indices.size(); ++i) {
+        PrintVecElemStore(result, t, static_cast<int>(i),
+                          concat_vec[get_index(op->indices[i])]);
+      }
+      os << result;
+    }
+    return;
+  }
+
   // Default path for all other types.
   CodeGenC::VisitExpr_(op, os);
 }
@@ -5558,14 +5624,15 @@ void CodeGenTileLangPPU::PrintVecElemLoadExpr(DataType t, int i,
   }
 
   if (i == 0) {
-    // Packed 4-bit vectors of 2/4 lanes must go through the tl_pack_*
-    // constructors: PrintType(int4x2) is int8_t, so the generic make_<carrier>
-    // path would emit a make_int8_t / make_uint8_t call that the PPU SDK does
-    // not declare.  This is the vector-load assembly path; Ramp and Broadcast
-    // already route to PrintVecConstructor.
-    bool is_packed_int4_small = (t.is_int() || t.is_uint()) && t.bits() == 4 &&
-                                (t.lanes() == 2 || t.lanes() == 4);
-    if (t.is_float4_e2m1fn() || t.is_float8() || is_packed_int4_small) {
+    // Packed 4-bit 2-lane vectors must go through tl_pack_{int,uint}4x2:
+    // PrintType(int4x2) is int8_t, so the generic make_<carrier> path would
+    // emit an undeclared make_int8_t / make_uint8_t call.  Wider packed 4-bit
+    // vector loads (lanes >= 4) are scalarized via a temporary in BufferLoad
+    // before reaching this path; 2-lane Ramp and Broadcast route to
+    // PrintVecConstructor directly (4-lane Broadcast uses shift/bit-packing).
+    bool is_packed_int4x2 =
+        (t.is_int() || t.is_uint()) && t.bits() == 4 && t.lanes() == 2;
+    if (t.is_float4_e2m1fn() || t.is_float8() || is_packed_int4x2) {
       PrintVecConstructor(t, os);
     } else {
       os << "make_";

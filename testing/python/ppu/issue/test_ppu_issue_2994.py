@@ -719,5 +719,66 @@ def test_packed_int4x4_distinct_lane_runtime(dtype, offset, expected):
     assert f"tl_pack_{dtype}x4(" in compiled.get_kernel_source()
 
 
+def _compile_packed_shuffle_primfunc(name, dtype, lanes, case):
+    out_buf = tirx.decl_buffer((lanes,), dtype=dtype, name="output")
+    params = [out_buf.data]
+    if case == "extract_ramp":
+        src = tirx.Ramp(tirx.const(0, dtype), tirx.const(1, dtype), lanes)
+        expr = tirx.Shuffle([src], [lanes - 1])
+        body = tirx.BufferStore(out_buf, expr, [tirx.const(0, "int32")])
+    elif case == "extract_shuffle":
+        lane_vars = [tirx.Var(f"v{i}", dtype) for i in range(lanes)]
+        params.extend(lane_vars)
+        src = tirx.Shuffle(lane_vars, list(range(lanes)))
+        expr = tirx.Shuffle([src], [lanes - 1])
+        body = tirx.BufferStore(out_buf, expr, [tirx.const(0, "int32")])
+    elif case == "permute_ramp":
+        src = tirx.Ramp(tirx.const(0, dtype), tirx.const(1, dtype), lanes)
+        expr = tirx.Shuffle([src], list(reversed(range(lanes))))
+        body = tirx.BufferStore(out_buf, expr, [tirx.Ramp(tirx.const(0, "int32"), tirx.const(1, "int32"), lanes)])
+    elif case == "concat_pairs":
+        assert lanes == 4
+        lo = tirx.Ramp(tirx.const(0, dtype), tirx.const(1, dtype), 2)
+        hi = tirx.Ramp(tirx.const(2, dtype), tirx.const(1, dtype), 2)
+        expr = tirx.Shuffle([lo, hi], [0, 1, 2, 3])
+        body = tirx.BufferStore(out_buf, expr, [tirx.Ramp(tirx.const(0, "int32"), tirx.const(1, "int32"), 4)])
+    else:
+        raise ValueError(f"Unknown case: {case}")
+
+    func = tirx.PrimFunc(params, body, buffer_map={out_buf.data: out_buf})
+    func = func.with_attr("global_symbol", name)
+    func = func.with_attr("calling_conv", tvm.ir.CallingConv.DEVICE_KERNEL_LAUNCH)
+    mod = tvm.IRModule({name: func})
+    build = tvm.get_global_func("target.build.tilelang_ppu")
+    return build(mod, tvm.target.Target(_PPU_TARGET())).inspect_source()
+
+
+@tilelang.testing.requires_ppu
+@pytest.mark.parametrize("dtype", ["int4", "uint4"])
+@pytest.mark.parametrize(
+    ("lanes", "case"),
+    [
+        (4, "extract_ramp"),
+        (4, "extract_shuffle"),
+        (4, "permute_ramp"),
+        (4, "concat_pairs"),
+        (2, "extract_ramp"),
+        (2, "permute_ramp"),
+    ],
+)
+def test_packed_int4_shuffle_on_rvalue_compiles(dtype, lanes, case):
+    """Regression: extracting/shuffling packed int4/uint4 rvalues must bind to SSA lvalues."""
+    name = f"packed_{dtype}_x{lanes}_{case}"
+    source = _compile_packed_shuffle_primfunc(name, dtype, lanes, case)
+    helper = f"tl_pack_{dtype}x{lanes}"
+
+    assert f"{helper}(" in source
+    assert "&((tl_pack_" not in source
+    assert "&(tl_pack_" not in source
+    if case == "permute_ramp":
+        # Source constructor is bound once via SSA, then packed once for the permuted result.
+        assert _generated_call_count(source, helper) == 2
+
+
 if __name__ == "__main__":
     tilelang.testing.main()
