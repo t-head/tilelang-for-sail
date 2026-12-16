@@ -1,5 +1,6 @@
 """PPU native MXFP4 GEMM with runtime packed E8M0 block scales."""
 
+import re
 from pathlib import Path
 
 import torch
@@ -125,6 +126,9 @@ def check_kernel_source(num_stages, block_K=64):
     assert "#include <tl_templates/ppu/instruction/mma.h>" in source
     assert "tl::mma_sync_scaled<" in source
     assert "tl::tix_ldmatrix_x1_trans(" in source
+    for operand in ("A", "B"):
+        slots = set(re.findall(rf"\b{operand}_local_([01])_packed\[", source))
+        assert slots == ({"0", "1"} if block_K >= 128 else set())
     actlize_header = Path(ACTLIZE_INCLUDE_DIR) / "cute/arch/mma_ppu0015.hpp"
     assert actlize_header.exists(), f"actlize header not found: {actlize_header}"
     assert _NATIVE_FP4_MMA in actlize_header.read_text(encoding="utf-8")

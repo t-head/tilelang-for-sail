@@ -11,6 +11,8 @@
 namespace tvm {
 namespace tl {
 
+static constexpr const char *kEnablePPURegisterPipeline =
+    "tl.ppu.enable_register_pipeline";
 static constexpr const char *kDisableAIULower = "tl.disable_aiu_lower";
 static constexpr const char *kDisableLdmatSwzl = "tl.disable_ldmat_swzl";
 static constexpr const char *kDisableLdmatSwzlCostModel =

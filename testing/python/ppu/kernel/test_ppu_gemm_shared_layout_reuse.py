@@ -173,7 +173,7 @@ def test_mxfp4_preserves_shared_layout(width, layout_fn, annotate_scales):
     source = kernel.get_kernel_source()
     assert "a_trans" not in source and "b_trans" not in source
     assert ("tl::tix_ldmatrix_swzl" in source) == (layout_fn is not make_linear_layout)
-    assert source.count("tl::tix_ldmatrix_x1_trans(") == (0 if annotate_scales else 2)
+    assert ("tl::tix_ldmatrix_x1_trans(" in source) == (not annotate_scales)
     generator = torch.Generator().manual_seed(17)
     packed, scales, values = [], [], []
     for _ in range(2):
