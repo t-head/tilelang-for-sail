@@ -526,7 +526,7 @@ def test_reduce_local_packed_codegen(op, packed_op):
             _reduce_op(T, op, src, dst, dim=0)
             B[0] = dst[0]
 
-    target = {"kind": "ppu", "arch": "ppu_10"} if tilelang.testing._check_is_ppu() else {"kind": "cuda", "arch": "sm_80"}
+    target = {"kind": "cuda", "arch": "sm_80"}
     with tvm.transform.PassContext(), tvm.target.Target(target):
         artifact = tilelang.lower(main, target=target)
     assert f"tl::{packed_op}" in artifact.kernel_source
@@ -550,7 +550,7 @@ def test_reduce_local_noncontiguous_dim_packed_codegen(op, packed_op):
             for j in T.serial(4):
                 B[j] = dst[j]
 
-    target = {"kind": "ppu", "arch": "ppu_10"} if tilelang.testing._check_is_ppu() else {"kind": "cuda", "arch": "sm_80"}
+    target = {"kind": "cuda", "arch": "sm_80"}
     with tvm.transform.PassContext(), tvm.target.Target(target):
         artifact = tilelang.lower(main, target=target)
     assert f"tl::{packed_op}" in artifact.kernel_source
@@ -572,7 +572,7 @@ def test_reduce_local_to_var_packed_codegen(op, packed_op):
             _reduce_op(T, op, src, dst, dim=0)
             B[0] = dst
 
-    target = {"kind": "ppu", "arch": "ppu_10"} if tilelang.testing._check_is_ppu() else {"kind": "cuda", "arch": "sm_80"}
+    target = {"kind": "cuda", "arch": "sm_80"}
     with tvm.transform.PassContext(), tvm.target.Target(target):
         artifact = tilelang.lower(main, target=target)
     assert f"tl::{packed_op}" in artifact.kernel_source
@@ -651,37 +651,6 @@ def test_reduce_split_thread_segments_ppu_codegen(arch, lane_width):
     with target:
         artifact = tilelang.lower(_make_split_segment_reduce("sum", lane_width), target=target)
     assert "tl::AllReduce<" in artifact.kernel_source
-
-
-@tilelang.testing.requires_ppu
-@pytest.mark.parametrize("arch", ["ppu_10", "ppu_15"])
-@pytest.mark.parametrize("lane_width", [4, 8])
-def test_ppu_reduce_rejects_thread_owned_source_index(arch, lane_width):
-    import tilelang.ppu.transform
-
-    target = tvm.target.Target({"kind": "ppu", "arch": arch})
-
-    @T.prim_func
-    def main():
-        T.func_attr({"global_symbol": "main", "target": target})
-        T.launch_thread("blockIdx.x", 1)
-        T.launch_thread("threadIdx.x", 8 * lane_width)
-        with T.sblock("root"):
-            src = T.sblock_alloc_buffer((8, 64), T.float32, scope="local.fragment")
-            dst = T.sblock_alloc_buffer((8,), T.float32, scope="local.fragment")
-            T.sblock_attr(
-                {
-                    "layout_map": {
-                        src: T.Fragment((8, 64), forward_fn=lambda i, j: (i * lane_width + j % lane_width, j)),
-                        dst: T.Fragment((8,), forward_fn=lambda i, rep: (i * lane_width + rep, 0), replicate=lane_width),
-                    }
-                }
-            )
-            T.reduce_sum(src, dst, dim=1)
-
-    # Bypass layout inference to exercise the reduce ownership check itself.
-    with target, pytest.raises(Exception, match="source index depends on a thread-owned reduce segment"):
-        tilelang.ppu.transform.LowerTileOp()(tvm.IRModule.from_expr(main))
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 import inspect
 from pathlib import Path
 
+import pytest
+
 import tilelang
 import tilelang.language.common as common
 import tilelang.ppu.language as T
@@ -92,3 +94,40 @@ def test_ppu_pass_configs_use_ppu_namespace():
     for name, value in expected.items():
         assert getattr(tilelang.ppu.PassConfigKey, name).value == value
         assert not hasattr(tilelang.PassConfigKey, name)
+
+
+def test_ppu_intrinsics_construct_registered_ops():
+    pointer = tirx.Var("pointer", "handle")
+    swizzle = T.tix_ldmatrix_swzl(False, 4, pointer, pointer, 0)
+    assert swizzle.op.name == "tl.tix_ldmatrix_swzl"
+    aiu = T.ppu_aiu_load(pointer, pointer, 32, 32, 16, 16, 64, 0, 0, 0)
+    assert aiu.op.name == "tl.ppu_aiu_load"
+    scaled = T.tix_mma_scaled(
+        "m16n16k32",
+        "row",
+        "col",
+        "e2m1",
+        "e2m1",
+        "fp32",
+        pointer,
+        0,
+        pointer,
+        0,
+        pointer,
+        0,
+        False,
+        1,
+        2,
+        0,
+        1,
+        dtype="float32",
+    )
+    assert scaled.op.name == "tirx.ptx_mma"
+    assert len(scaled.args) == 17
+    assert T.rng_init(42, 0).op.name == "tl.rng_init"
+    assert T.pdl_trigger().op.name == "tl.pdl_trigger"
+
+
+def test_ppu_rng_rejects_cuda_generator():
+    with pytest.raises(ValueError, match="Unsupported PPU random generator"):
+        T.rng_init(42, 0, generator="curandStatePhilox4_32_10_t")

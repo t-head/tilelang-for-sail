@@ -104,5 +104,8 @@ def test_min_coalesced_width_preserves_default_and_sets_floor():
     minimum_two = _infer_parallel_thread_layout(2)
 
     tvm.ir.assert_structural_equal(default, explicit_one)
+    # A backend hint must not force an incompatible or oversized width.
+    for width in (3, 1024):
+        tvm.ir.assert_structural_equal(default, _infer_parallel_thread_layout(width))
     assert [int(default.map_forward_thread([i])[0]) for i in range(4)] == [0, 1, 2, 3]
     assert [int(minimum_two.map_forward_thread([i])[0]) for i in range(4)] == [0, 0, 1, 1]

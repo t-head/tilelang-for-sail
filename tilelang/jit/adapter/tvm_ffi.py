@@ -96,13 +96,15 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
                 return executable(*args)
         return executable(*args)
 
-    def _call_ppu_with_torch_stream(self, executable: Callable[..., Any], device: torch.device, *args: Any) -> Any:
-        """Bind PPU's stream separately from Torch's CUDA-compatible tensors."""
+    def _call_ppu_with_torch_stream(
+        self, executable: Callable[..., Any], device: torch.device, *args: Any, has_host_mapped_params: bool = False
+    ) -> Any:
+        """Bind the PPU stream while keeping host-mapped calls on the current device."""
         with use_raw_stream(
             runtime.device(self.target.get_target_device_type(), device.index),
             torch.cuda.current_stream(device).cuda_stream,
         ):
-            return self._call_on_device(executable, device, *args)
+            return self._call_on_device(executable, None if has_host_mapped_params else device, *args)
 
     # Stream/device functors are inherited from BaseKernelAdapter
     def __init__(
@@ -377,8 +379,8 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
             if out_device is not None:
                 self._prepare_torch_device(out_device)
             executable = self._get_executable()
-            if use_ppu_stream and out_device is not None and out_device.type == "cuda" and not has_host_mapped_params:
-                self._call_ppu_with_torch_stream(executable, out_device, *tensor_list)
+            if use_ppu_stream and out_device is not None and out_device.type == "cuda":
+                self._call_ppu_with_torch_stream(executable, out_device, *tensor_list, has_host_mapped_params=has_host_mapped_params)
             elif has_host_mapped_params and out_device is None:
                 # CPU tensors do not propagate an accelerator stream through
                 # DLPack. All-host signatures still follow Torch's capture.
@@ -396,13 +398,6 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
                 else:
                     raise ValueError(f"Host-mapped buffers are not supported for target {self.target.kind.name!r}")
                 with stream_context:
-                    executable(*tensor_list)
-            elif use_ppu_stream and out_device is not None and out_device.type == "cuda":
-                # Mixed host-mapped signatures retain their current-device contract.
-                with use_raw_stream(
-                    runtime.device(self.target.get_target_device_type(), out_device.index),
-                    torch.cuda.current_stream(out_device).cuda_stream,
-                ):
                     executable(*tensor_list)
             else:
                 self._call_on_device(executable, None if has_host_mapped_params else out_device, *tensor_list)

@@ -983,7 +983,7 @@ jobs:
             testing/python/ppu/language/test_ppu_dialect_hints.py \
             testing/python/ppu/jit/test_ppu_hgrtc_device_contract.py \
             testing/python/ppu/codegen/test_ppu_codegen_aiu_examples.py \
-            testing/python/language/test_tilelang_language_atomic_scope.py -x
+            testing/python/ppu/language/test_tilelang_language_atomic_scope.py -x
           python -m pytest -p no:cacheprovider \
             testing/python/backend/test_tilelang_backend_module.py \
             -k 'ppu or builtin_backend_modules_are_explicit or backend_owns_compile_callbacks' -x
@@ -991,7 +991,7 @@ jobs:
             testing/python/target/test_tilelang_target.py \
             -k ppu -x
           python -m pytest -p no:cacheprovider \
-            testing/python/autotune/test_tilelang_autotune_timeout.py \
+            testing/python/ppu/autotune/test_ppu_autotune.py \
             testing/python/transform/test_tilelang_transform_coalesced_width.py \
             testing/python/language/test_tilelang_language_reduce.py \
             -k 'ppu_grouped or ppu_benchmark or min_coalesced_width_preserves_default_and_sets_floor or reduce_split_thread_segments_ppu_codegen' -x

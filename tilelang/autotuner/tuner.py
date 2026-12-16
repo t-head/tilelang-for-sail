@@ -34,6 +34,7 @@ from pathlib import Path
 from tilelang.autotuner.param import CompileArgs, ProfileArgs, AutotuneResult
 from tilelang.autotuner.report import TrialReporter
 from tilelang.autotuner.grouped_compile import compile_grouped_unit_tvm_ffi
+from tilelang.backend import list_backends
 from tilelang.utils.language import get_prim_func_name
 from tilelang.utils.device import get_available_cpu_count, get_current_device
 from tilelang.autotuner.capture import get_autotune_inputs
@@ -54,9 +55,9 @@ _RESERVED_CONFIG_KEYS = frozenset({"pass_configs"})
 # Internal key used to pass per-config pass_configs through config_arg dicts
 _PASS_CONFIGS_KEY = "__pass_configs__"
 
-# Target kinds whose devices can host parallel benchmark workers (their torch
-# compatibility layers expose torch.cuda device management APIs).
-_MULTI_DEVICE_TARGET_KINDS = ("cuda", "ppu")
+
+def _supports_multi_device_benchmark(target_kind: str) -> bool:
+    return any(backend.supports_multi_device_benchmark and target_kind in backend.target_kinds for backend in list_backends().values())
 
 
 # Configure logging for the autotuner module
@@ -449,14 +450,23 @@ class AutoTuner:
         enable_grouped_compile: bool,
         group_compile_size: int,
     ) -> tuple[str, str, bool, str]:
-        target_kind = self.compile_args.target.kind.name if isinstance(self.compile_args.target, Target) else str(self.compile_args.target)
+        target = self.compile_args.target
+        target_kind = target.kind.name if isinstance(target, Target) else str(target)
         execution_backend = str(self.compile_args.execution_backend)
         grouped_compile_requested = enable_grouped_compile and group_compile_size > 1
-        grouped_compile_active = grouped_compile_requested and target_kind in ("cuda", "ppu") and execution_backend == "tvm_ffi"
+        grouped_compile_active = (
+            grouped_compile_requested
+            and execution_backend == "tvm_ffi"
+            and any(
+                backend.supports_grouped_tvm_ffi
+                and (backend.matches(target) if isinstance(target, Target) else target_kind in backend.target_kinds)
+                for backend in list_backends().values()
+            )
+        )
         grouped_compile_reason = ""
         if grouped_compile_requested and not grouped_compile_active:
             grouped_compile_reason = (
-                f"grouped compilation is currently implemented for CUDA/PPU+tvm_ffi only; "
+                "grouped compilation is unsupported for this target and execution backend; "
                 f"fallback to per-config mode (target={target_kind}, execution_backend={execution_backend})"
             )
             logger.warning("%s", grouped_compile_reason)
@@ -578,7 +588,8 @@ class AutoTuner:
         timeout: int,
         worker_state: _BenchmarkWorkerState,
     ) -> None:
-        if target_kind in _MULTI_DEVICE_TARGET_KINDS:
+        supports_multi_device = _supports_multi_device_benchmark(target_kind)
+        if supports_multi_device:
             try:
                 torch.cuda.set_device(worker_device)
                 logger.info("Benchmark worker bound to device %d", worker_device)
@@ -586,7 +597,7 @@ class AutoTuner:
                 logger.warning("Failed to bind benchmark worker to device %s", worker_device)
                 logger.debug("Error: %s", traceback.format_exc())
 
-        benchmark_device = worker_device if torch.cuda.is_available() and target_kind in _MULTI_DEVICE_TARGET_KINDS else None
+        benchmark_device = worker_device if supports_multi_device and torch.cuda.is_available() else None
 
         def _call_benchmark_target(
             jit_kernel: tilelang.JITKernel,
@@ -781,7 +792,7 @@ class AutoTuner:
         if not benchmark_multi_gpu:
             return False, single_device
 
-        if target_kind not in _MULTI_DEVICE_TARGET_KINDS:
+        if not _supports_multi_device_benchmark(target_kind):
             logger.warning(
                 "Multi-device benchmark requested but target is '%s'. Falling back to single-device benchmark on device %s.",
                 target_kind,

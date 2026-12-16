@@ -37,10 +37,12 @@ def _get_memory_order_id(operation: str, memory_order: str, valid_orders: frozen
     return _MEMORY_ORDER_ID_MAP[memory_order]
 
 
-def _validate_memory_scope(scope: str) -> None:
+def _atomic_scope_args(scope: str) -> tuple[str, ...]:
+    """Keep the original intrinsic arity for device-scope operations."""
     scopes = ("block", "device", "system")
     if scope not in scopes:
         raise ValueError(f"Unsupported memory scope {scope!r}; expected one of: {', '.join(scopes)}")
+    return () if scope == "device" else (scope,)
 
 
 def atomic_max(
@@ -286,8 +288,8 @@ def atomic_add(
     dst_extent = get_extent(dst)
     ann = _normalize_annotations(annotations)
 
-    _validate_memory_scope(scope)
-    if scope in ("block", "system"):
+    scope_args = _atomic_scope_args(scope)
+    if scope_args:
         if src_extent is not None or dst_extent is not None:
             raise NotImplementedError(f"{scope} scope is supported only for scalar atomic_add")
         memory_order_id = _get_memory_order_id("atomic_add", "relaxed" if memory_order is None else memory_order, _ATOMIC_ADD_MEMORY_ORDERS)
@@ -297,7 +299,7 @@ def atomic_add(
             T.access_ptr(dst, "rw"),
             value,
             memory_order_id,
-            scope,
+            *scope_args,
             annotations=ann,
         )
 
@@ -468,22 +470,13 @@ def atomic_load(
         >>> counter = T.Tensor([1], "int64", name="counter")
         >>> current_count = atomic_load(counter, memory_order="relaxed")
     """
-    _validate_memory_scope(scope)
-    if scope == "device":
-        return T.call_intrin(
-            src.dtype,
-            op.Op.get("tl.atomic_load_elem_op"),
-            T.access_ptr(src, "r"),
-            _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS),
-        )
-
-    memory_order_id = _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS)
+    scope_args = _atomic_scope_args(scope)
     return T.call_intrin(
         src.dtype,
         op.Op.get("tl.atomic_load_elem_op"),
         T.access_ptr(src, "r"),
-        memory_order_id,
-        scope,
+        _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS),
+        *scope_args,
     )
 
 
@@ -545,24 +538,14 @@ def atomic_store(
         >>> log_counter = T.Tensor([1], "int64", name="log_counter")
         >>> atomic_store(log_counter, 0)  # Reset counter atomically
     """
-    _validate_memory_scope(scope)
-    if scope == "device":
-        return T.call_intrin(
-            "handle",
-            op.Op.get("tl.atomic_store_elem_op"),
-            T.access_ptr(dst, "w"),
-            src,
-            _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS),
-        )
-
-    memory_order_id = _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS)
+    scope_args = _atomic_scope_args(scope)
     return T.call_intrin(
         "handle",
         op.Op.get("tl.atomic_store_elem_op"),
         T.access_ptr(dst, "w"),
         src,
-        memory_order_id,
-        scope,
+        _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS),
+        *scope_args,
     )
 
 

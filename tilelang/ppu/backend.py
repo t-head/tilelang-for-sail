@@ -93,6 +93,8 @@ BACKEND = register_backend(
     BackendModule(
         name="ppu",
         target_kinds=("ppu",),
+        supports_grouped_tvm_ffi=True,
+        supports_multi_device_benchmark=True,
         pipelines={"ppu": pipeline.PPU_PIPELINE},
         device_codegens={
             "ppu": DeviceCodegen(
