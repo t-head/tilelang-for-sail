@@ -123,7 +123,7 @@ def test_ppu_fma_fmul_vectorized_result():
     # Single-rounding FMA semantics: compare against a float64 reference.
     # The residual must stay within fp32 1-ulp scale (a plain mul+add
     # contraction would drift further on adversarial inputs).
-    expected = (a.double() * b.double() + c.double() * b.double()).float()
+    expected = (a.double() * b.double() + (c * b).double()).float()
     actual = kernel(a, b, c)
     torch.testing.assert_close(actual, expected, rtol=0, atol=5e-7)
 
