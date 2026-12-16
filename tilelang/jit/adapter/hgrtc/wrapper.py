@@ -110,10 +110,10 @@ def _ensure_hg_device(device_id):
             raise RuntimeError(f"hgCtxSetCurrent({{device_id}}) failed: HGresult={{res}}")
 
 
-_function_names = {}
+_function_names = {function_names}
 
-def call({}):
-    {}
+def call({def_args}):
+    {kernel_launch_code}
 '''
 
 # HG_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES == 8 (hggc_v2/hggc.h)
@@ -258,7 +258,7 @@ class TLHgrtcSourceWrapper(TLCUDASourceWrapper):
         def_args = ", ".join([f"{arg['name']}" for arg in function_args])
 
         # Collect kernel launch metadata, then generate the launch code
-        kernel_launch_code = "    _ensure_hg_device(ppu_device)\n"
+        kernel_launch_code = "_ensure_hg_device(ppu_device)\n"
         for function_name, function_info in function_informations.items():
             block_info = function_info["block_info"]
             grid_info = function_info["grid_info"]
@@ -297,7 +297,11 @@ class TLHgrtcSourceWrapper(TLCUDASourceWrapper):
                 call_args,
             )
 
-        host_func = PREDEF_HOST_FUNC_PY.format(repr(list(function_informations.keys())), def_args, kernel_launch_code)
+        host_func = PREDEF_HOST_FUNC_PY.format(
+            function_names=repr(list(function_informations.keys())),
+            def_args=def_args,
+            kernel_launch_code=kernel_launch_code,
+        )
         return host_func
 
     def _render_kernel_launch(

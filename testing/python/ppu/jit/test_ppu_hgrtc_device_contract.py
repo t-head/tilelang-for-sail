@@ -11,7 +11,7 @@ import torch
 from tilelang.contrib import hgcc, hgrtc
 from tilelang.jit.adapter.hgrtc import is_hgrtc_available
 from tilelang.jit.adapter.hgrtc.adapter import HGRTCKernelAdapter
-from tilelang.jit.adapter.hgrtc.wrapper import PREDEF_HOST_FUNC_PY
+from tilelang.jit.adapter.hgrtc.wrapper import KERNEL_LAUNCH_FUNC_PY, PREDEF_HOST_FUNC_PY
 from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
 from tilelang.testing import _ppu_device_available
 from tvm.target import Target
@@ -88,7 +88,23 @@ def test_hgrtc_device_change_reloads_module():
 
 
 def test_generated_launcher_is_valid_python():
-    source = PREDEF_HOST_FUNC_PY.format("[]", "kernels, ppu_device=0, stream=0", "    _ensure_hg_device(ppu_device)\n")
+    kernel_launch_code = "_ensure_hg_device(ppu_device)\n" + KERNEL_LAUNCH_FUNC_PY.format(
+        "main",
+        "ctypes.c_void_p(A.data_ptr())",
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+    )
+    source = PREDEF_HOST_FUNC_PY.format(
+        function_names="['main']",
+        def_args="kernels, A, ppu_device=0, stream=0",
+        kernel_launch_code=kernel_launch_code,
+    )
+    assert "_function_names = ['main']" in source
     compile(source, "<hgrtc-launcher>", "exec")
 
 
