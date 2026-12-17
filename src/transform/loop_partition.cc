@@ -78,7 +78,12 @@ For PartitionLoop(For op, Var thread_var, arith::Analyzer *analyzer,
                                              loop_layout->OutputShape()[i]));
     vars.push_back(var);
   }
-  vars.push_back(thread_var);
+  PrimExpr normalized_thread_index = thread_var;
+  if (loop_layout->ThreadRange().defined()) {
+    normalized_thread_index = thread_var - loop_layout->ThreadRange()->min;
+  }
+  Array<PrimExpr> forward_inputs(vars.begin(), vars.end());
+  forward_inputs.push_back(normalized_thread_index);
   // create the substitute map, and the loop body
   Map<Var, PrimExpr> vmap;
   Stmt body = std::move(op);
@@ -86,15 +91,7 @@ For PartitionLoop(For op, Var thread_var, arith::Analyzer *analyzer,
   Array<PrimExpr> loop_extents;
   auto inverse_info = loop_layout->InverseWithLevel(require_padding_guard);
   auto inv_loop = inverse_info.first;
-  auto indices = inv_loop->Forward(Array<PrimExpr>(vars.begin(), vars.end()));
-  // Normalize thread var once so we can reuse the same substitution later.
-  Map<Var, PrimExpr> thread_offset_map;
-  bool has_thread_offset = false;
-  if (loop_layout->ThreadRange().defined()) {
-    auto range = loop_layout->ThreadRange();
-    thread_offset_map.Set(thread_var, thread_var - range->min);
-    has_thread_offset = true;
-  }
+  auto indices = inv_loop->Forward(forward_inputs);
   for (int i = 0; i < old_loop_depth; i++) {
     const ForNode *loop = body.as<ForNode>();
     ICHECK(loop != nullptr)
@@ -124,29 +121,30 @@ For PartitionLoop(For op, Var thread_var, arith::Analyzer *analyzer,
   // differs from layout input shape (e.g., loop extent=4 with
   // Fragment([8]->[1]) produces inverse index `tx % 8` ranging 0-7, requiring
   // guard `tx % 8 < 4`).
-  PrimExpr guard = const_true();
-  for (int i = 0; i < old_loop_depth; i++) {
-    PrimExpr index = indices[i];
-    if (has_thread_offset) {
-      index = Substitute(index, thread_offset_map);
+  PrimExpr thread_input_extent = inv_loop->InputShape()[new_loop_depth];
+  PrimExpr thread_guard = analyzer->Simplify(
+      And(normalized_thread_index >= make_zero(normalized_thread_index.dtype()),
+          normalized_thread_index < thread_input_extent));
+  PrimExpr guard = thread_guard;
+  {
+    With<arith::ConstraintContext> thread_ctx(analyzer, thread_guard);
+    for (int i = 0; i < old_loop_depth; i++) {
+      PrimExpr index = indices[i];
+      PrimExpr lower_bound = analyzer->Simplify(index >= loop_mins[i]);
+      PrimExpr upper_bound =
+          analyzer->Simplify(index < loop_mins[i] + loop_extents[i]);
+      guard = And(guard, And(lower_bound, upper_bound));
     }
-    PrimExpr lower_bound = analyzer->Simplify(index >= loop_mins[i]);
-    PrimExpr upper_bound =
-        analyzer->Simplify(index < loop_mins[i] + loop_extents[i]);
-    guard = And(guard, And(lower_bound, upper_bound));
-  }
-  auto inv_output_shape = inv_loop->OutputShape();
-  if (inv_output_shape.size() > static_cast<size_t>(old_loop_depth)) {
-    PrimExpr replicate_index = indices[old_loop_depth];
-    if (has_thread_offset) {
-      replicate_index = Substitute(replicate_index, thread_offset_map);
+    auto inv_output_shape = inv_loop->OutputShape();
+    if (inv_output_shape.size() > static_cast<size_t>(old_loop_depth)) {
+      PrimExpr replicate_index = indices[old_loop_depth];
+      PrimExpr replicate_extent = inv_output_shape[old_loop_depth];
+      PrimExpr lower_bound = analyzer->Simplify(
+          replicate_index >= make_zero(replicate_index.dtype()));
+      PrimExpr upper_bound =
+          analyzer->Simplify(replicate_index < replicate_extent);
+      guard = And(guard, And(lower_bound, upper_bound));
     }
-    PrimExpr replicate_extent = inv_output_shape[old_loop_depth];
-    PrimExpr lower_bound = analyzer->Simplify(
-        replicate_index >= make_zero(replicate_index.dtype()));
-    PrimExpr upper_bound =
-        analyzer->Simplify(replicate_index < replicate_extent);
-    guard = And(guard, And(lower_bound, upper_bound));
   }
   PrimExpr simplified_guard = analyzer->Simplify(guard);
   if (!analyzer->CanProve(simplified_guard)) {
@@ -161,9 +159,6 @@ For PartitionLoop(For op, Var thread_var, arith::Analyzer *analyzer,
 
   body = BufferIndiceSimplify(analyzer)(body);
 
-  if (has_thread_offset) {
-    body = Substitute(body, thread_offset_map);
-  }
   return Downcast<For>(body);
 }
 
