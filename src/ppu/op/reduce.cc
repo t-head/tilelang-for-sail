@@ -43,7 +43,11 @@ struct Reduce : backend::ReduceLowerer<Reduce> {
     std::stringstream ss;
     ss << "tl::AllReduce<" << reducer << ", " << reducing_threads << ", "
        << scale << ", " << thread_offset;
-    ss << ", tl::SyncThreadsBarrier";
+    if (TargetPPUHasNamedBarrier(target)) {
+      ss << ", tl::NamedBarrier<" << all_threads << ">";
+    } else {
+      ss << ", tl::SyncThreadsBarrier";
+    }
     ss << ", " << batch << ", " << workspace_stride << ">::run_batch";
     return ss.str();
   }
@@ -55,6 +59,9 @@ struct Reduce : backend::ReduceLowerer<Reduce> {
     std::stringstream ss;
     ss << "tl::AllReduce<" << reducer << ", " << reducing_threads << ", "
        << scale << ", " << thread_offset;
+    if (TargetPPUHasNamedBarrier(target)) {
+      ss << ", tl::NamedBarrier<" << all_threads << ">";
+    }
     ss << ">::run";
     return ss.str();
   }
