@@ -157,38 +157,39 @@ For PartitionLoop(For op, PrimExpr thread_index, arith::Analyzer *analyzer,
   }
   // substitute and re-construct the serial loop
   body = Substitute(body, vmap);
-  // Guard executes the recovered loop body only if each inverse-mapped iterator
-  // falls back into the original For ranges. We first check every axis from the
-  // old loop nest (old_loop_depth) and then the extra index produced by inverse
-  // layouts that carry a replicate/thread component (`inv_output_shape`). Both
-  // must stay within bounds to ensure correctness. Example: layout([i, j]) =
-  // floor((i * 16 + j) / 32) may generate extra points when the new loop
-  // enumerates 0..31; the guard drops iterations whose inverse-mapped (i, j)
-  // or replicate index fall outside their original extents. This protects
-  // non-surjective loop_layout mappings that otherwise over-cover the parallel
-  // space.
-  // Always build guard and let analyzer decide if it can be proved true.
-  // This handles both non-bijective layouts and cases where loop extent
-  // differs from layout input shape (e.g., loop extent=4 with
-  // Fragment([8]->[1]) produces inverse index `tx % 8` ranging 0-7, requiring
-  // guard `tx % 8 < 4`).
-  PrimExpr guard = const_true();
-  for (int i = 0; i < old_loop_depth; i++) {
-    PrimExpr index = indices[i];
-    PrimExpr lower_bound = analyzer->Simplify(index >= loop_mins[i]);
-    PrimExpr upper_bound =
-        analyzer->Simplify(index < loop_mins[i] + loop_extents[i]);
-    guard = And(guard, And(lower_bound, upper_bound));
-  }
-  auto inv_output_shape = inv_loop->OutputShape();
-  if (inv_output_shape.size() > static_cast<size_t>(old_loop_depth)) {
-    PrimExpr replicate_index = indices[old_loop_depth];
-    PrimExpr replicate_extent = inv_output_shape[old_loop_depth];
-    PrimExpr lower_bound = analyzer->Simplify(
-        replicate_index >= make_zero(replicate_index.dtype()));
-    PrimExpr upper_bound =
-        analyzer->Simplify(replicate_index < replicate_extent);
-    guard = And(guard, And(lower_bound, upper_bound));
+  // Guard executes the recovered loop body only when the normalized thread
+  // index lies inside the inverse layout's input thread domain
+  // [0, inv_loop->InputShape()[new_loop_depth]) AND each inverse-mapped
+  // iterator falls back into the original For / replicate ranges.
+  // Checking the thread input domain first is essential: inv_loop is only a
+  // valid inverse on [0, ThreadExtent()), so out-of-domain threads (e.g. a
+  // 128-thread fragment inside a 256-thread CTA, or threads before
+  // ThreadRange.min) can otherwise alias back into valid output ranges through
+  // FloorDiv/FloorMod terms in the inverse expression.
+  PrimExpr thread_input_extent = inv_loop->InputShape()[new_loop_depth];
+  PrimExpr thread_guard = analyzer->Simplify(
+      And(normalized_thread_index >= make_zero(normalized_thread_index.dtype()),
+          normalized_thread_index < thread_input_extent));
+  PrimExpr guard = thread_guard;
+  {
+    With<arith::ConstraintContext> thread_ctx(analyzer, thread_guard);
+    for (int i = 0; i < old_loop_depth; i++) {
+      PrimExpr index = indices[i];
+      PrimExpr lower_bound = analyzer->Simplify(index >= loop_mins[i]);
+      PrimExpr upper_bound =
+          analyzer->Simplify(index < loop_mins[i] + loop_extents[i]);
+      guard = And(guard, And(lower_bound, upper_bound));
+    }
+    auto inv_output_shape = inv_loop->OutputShape();
+    if (inv_output_shape.size() > static_cast<size_t>(old_loop_depth)) {
+      PrimExpr replicate_index = indices[old_loop_depth];
+      PrimExpr replicate_extent = inv_output_shape[old_loop_depth];
+      PrimExpr lower_bound = analyzer->Simplify(
+          replicate_index >= make_zero(replicate_index.dtype()));
+      PrimExpr upper_bound =
+          analyzer->Simplify(replicate_index < replicate_extent);
+      guard = And(guard, And(lower_bound, upper_bound));
+    }
   }
   {
     // Lower generic execution-multiplicity markers against this loop's
