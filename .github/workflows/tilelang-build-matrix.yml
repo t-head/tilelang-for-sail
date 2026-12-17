@@ -30,7 +30,7 @@
 # same image family since v0.1.11):
 #   source /usr/local/PPU_SDK/envsetup.sh
 #   pip install wheel build setuptools cython packaging 'setuptools==68.1.2'
-#   NO_VERSION_LABEL=OFF python -m build --wheel && pip install dist/tilelang*.whl
+#   NO_VERSION_LABEL=OFF python -m build --wheel -C cmake.define.USE_PPU=ON && pip install dist/tilelang*.whl
 # with one deliberate deviation: NO_GIT_VERSION is NOT set, so the git
 # hash lands in the wheel version (tilelang-0.1.12+ppu.1.0.0.git<hash>).
 # dev and v0.1.12 share the 0.1.12 base version; without the hash their
@@ -350,7 +350,7 @@ jobs:
             ERROR_LOG="error.log"
             echo "START TO BUILD WHEEL"
             set +e
-            python -m build --wheel > "$LOG_FILE" 2> "$ERROR_LOG"
+            python -m build --wheel -C cmake.define.USE_PPU=ON > "$LOG_FILE" 2> "$ERROR_LOG"
             BUILD_EXIT_CODE=$?
             set -e
             if [ "$BUILD_EXIT_CODE" -ne 0 ]; then

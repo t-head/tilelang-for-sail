@@ -28,93 +28,18 @@ from tilelang import tvm as tvm
 from tilelang.jit.adapter.wrapper import TLCUDASourceWrapper
 from tilelang.jit.adapter.utils import match_declare_kernel, pythonic_expr, parse_function_call_args
 
-PREDEF_HOST_FUNC_PY = '''
+PREDEF_HOST_FUNC_PY = """
 import ctypes
-import os
-import threading
 
+from tilelang.jit.adapter.hgrtc.libgen import _ensure_hg_device, _get_hg_driver
 
-def _load_hg_driver():
-    """Load the HGGC driver library and perform one-time initialization.
-
-    Unlike CUDA (cudaSetDevice implicitly cuInit's), the HGGC driver must be
-    initialized explicitly with hgInit(0) before any module/launch API call.
-    """
-    _sdk = os.environ.get("PPU_SDK", "")
-    _candidates = [
-        os.path.join(_sdk, "lib", "libhggc.so"),
-        os.path.join(_sdk, "targets", "x86_64-linux", "lib", "libhggc.so"),
-        "libhggc.so",
-    ]
-    _lib = None
-    for _cand in _candidates:
-        try:
-            _lib = ctypes.CDLL(_cand)
-            break
-        except OSError:
-            continue
-    if _lib is None:
-        raise RuntimeError(
-            "Failed to load libhggc.so; please source the PPU SDK envsetup.sh "
-            f"(PPU_SDK={{_sdk!r}})"
-        )
-    _lib.hgInit.argtypes = [ctypes.c_uint]
-    _lib.hgInit.restype = ctypes.c_int
-    _res = _lib.hgInit(0)
-    if _res != 0:
-        raise RuntimeError(f"hgInit(0) failed: HGresult={{_res}}")
-    _lib.hgFuncSetAttribute.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-    _lib.hgFuncSetAttribute.restype = ctypes.c_int
-    _lib.hgLaunchKernel.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
-        ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.c_void_p,
-    ]
-    _lib.hgLaunchKernel.restype = ctypes.c_int
-    _lib.hgDeviceGet.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int]
-    _lib.hgDeviceGet.restype = ctypes.c_int
-    _lib.hgDevicePrimaryCtxRetain.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
-    _lib.hgDevicePrimaryCtxRetain.restype = ctypes.c_int
-    _lib.hgCtxSetCurrent.argtypes = [ctypes.c_void_p]
-    _lib.hgCtxSetCurrent.restype = ctypes.c_int
-    return _lib
-
-
-_hg = _load_hg_driver()
-_hg_primary_contexts = {{}}
-_hg_context_lock = threading.Lock()
-
-
-def _ensure_hg_device(device_id):
-    if device_id is None:
-        device_id = 0
-    device_id = int(device_id)
-    with _hg_context_lock:
-        ctx = _hg_primary_contexts.get(device_id)
-        if ctx is None:
-            dev = ctypes.c_int(device_id)
-            res = _hg.hgDeviceGet(ctypes.byref(dev), device_id)
-            if res != 0:
-                raise RuntimeError(f"hgDeviceGet({{device_id}}) failed: HGresult={{res}}")
-            ctx = ctypes.c_void_p()
-            res = _hg.hgDevicePrimaryCtxRetain(ctypes.byref(ctx), dev)
-            if res != 0:
-                raise RuntimeError(f"hgDevicePrimaryCtxRetain({{device_id}}) failed: HGresult={{res}}")
-            _hg_primary_contexts[device_id] = ctx
-        res = _hg.hgCtxSetCurrent(ctx)
-        if res != 0:
-            raise RuntimeError(f"hgCtxSetCurrent({{device_id}}) failed: HGresult={{res}}")
-
+_hg = _get_hg_driver()
 
 _function_names = {function_names}
 
 def call({def_args}):
     {kernel_launch_code}
-'''
+"""
 
 # HG_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES == 8 (hggc_v2/hggc.h)
 SET_SMEM_ATTR_PY = """

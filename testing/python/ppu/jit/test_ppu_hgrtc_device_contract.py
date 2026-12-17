@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from tilelang.contrib import hgcc, hgrtc
-from tilelang.jit.adapter.hgrtc import is_hgrtc_available
+from tilelang.jit.adapter.hgrtc import is_hgrtc_available, libgen
 from tilelang.jit.adapter.hgrtc.adapter import HGRTCKernelAdapter
 from tilelang.jit.adapter.hgrtc.wrapper import KERNEL_LAUNCH_FUNC_PY, PREDEF_HOST_FUNC_PY
 from tilelang.jit.adapter.tvm_ffi import TVMFFIKernelAdapter
@@ -61,7 +61,7 @@ def test_hgrtc_adapter_uses_current_device_and_stream(monkeypatch):
     assert observed == {"ppu_device": 1, "stream": 123, "stream_device": 1}
 
 
-def test_hgrtc_device_change_reloads_module():
+def _make_switchable_adapter():
     adapter = HGRTCKernelAdapter.__new__(HGRTCKernelAdapter)
     adapter._execution_device = 0
     adapter.function_names = ["kernel"]
@@ -72,19 +72,113 @@ def test_hgrtc_device_change_reloads_module():
         _load_module=Mock(),
         get_kernel=Mock(return_value="new_handle"),
     )
-    adapter.pymodule = SimpleNamespace(_ensure_hg_device=Mock())
     adapter.kernels = {"kernel": "old_handle"}
     adapter._device_lock = threading.Lock()
+    return adapter
 
+
+def test_hgrtc_device_change_reloads_module():
+    adapter = _make_switchable_adapter()
     adapter._ensure_execution_device(1)
     adapter._ensure_execution_device(1)
 
     adapter.lib_generator.unload.assert_called_once_with(strict=True)
     adapter.lib_generator._load_module.assert_called_once_with("cached.hgbin")
     adapter.lib_generator.get_kernel.assert_called_once_with("kernel")
-    adapter.pymodule._ensure_hg_device.assert_called_once_with(1)
+    assert adapter.lib_generator._device_id == 1
     assert adapter.kernels == {"kernel": "new_handle"}
     assert adapter._execution_device == 1
+
+
+@pytest.mark.parametrize("failure", ["load", "lookup"])
+def test_failed_switch_invalidates_all_handles_and_allows_retry(failure):
+    adapter = _make_switchable_adapter()
+    adapter.function_names = ["kernel", "second"]
+    generator = adapter.lib_generator
+    if failure == "load":
+        generator._load_module.side_effect = RuntimeError("load failed")
+    else:
+        generator.get_kernel.side_effect = ["partial", RuntimeError("lookup failed")]
+
+    with pytest.raises(RuntimeError, match=failure):
+        adapter._ensure_execution_device(1)
+    assert adapter._execution_device is None
+    assert adapter.kernels == {}
+    generator.unload.assert_called_with()
+
+    generator._load_module.side_effect = None
+    generator.get_kernel.side_effect = ["fresh", "other"]
+    adapter._ensure_execution_device(0)
+    assert generator._load_module.call_count == 2
+    assert adapter._execution_device == 0
+    assert adapter.kernels == {"kernel": "fresh", "second": "other"}
+
+
+def test_hgrtc_unload_failure_preserves_live_module(monkeypatch):
+    adapter = _make_switchable_adapter()
+    generator = libgen.HGRTCLibraryGenerator.__new__(libgen.HGRTCLibraryGenerator)
+    adapter.lib_generator = generator
+    generator._device_id = 0
+    generator.hgmod = ctypes.c_void_p(42)
+    generator.libpath = "cached.hgbin"
+    generator.pymodule = SimpleNamespace(_ensure_hg_device=Mock())
+    driver = Mock()
+    driver.hgModuleUnload.return_value = 201
+    monkeypatch.setattr(libgen, "_get_hg_driver", lambda: driver)
+
+    with pytest.raises(RuntimeError, match="hgModuleUnload.*201"):
+        adapter._ensure_execution_device(1)
+    assert generator.hgmod.value == 42
+    assert adapter._execution_device == 0
+    assert adapter.kernels == {"kernel": "old_handle"}
+    driver.hgModuleUnload.return_value = 0
+    generator.unload(strict=True)
+    assert generator.hgmod is None
+
+
+def test_cold_load_uses_requested_device_and_shares_contexts(monkeypatch, tmp_path):
+    driver = Mock()
+    current = []
+    loaded = []
+
+    def retain(ctx, device):
+        ctypes.cast(ctx, ctypes.POINTER(ctypes.c_void_p))[0] = device.value + 10
+        return 0
+
+    def load(module, image):
+        loaded.append(current[-1])
+        ctypes.cast(module, ctypes.POINTER(ctypes.c_void_p))[0] = 42
+        return 0
+
+    driver.hgInit.return_value = 0
+    driver.hgDeviceGet.return_value = 0
+    driver.hgDevicePrimaryCtxRetain.side_effect = retain
+    driver.hgCtxSetCurrent.side_effect = lambda ctx: current.append(ctx.value) or 0
+    driver.hgModuleLoadData.side_effect = load
+    driver.hgModuleUnload.return_value = 0
+    monkeypatch.setenv("PPU_SDK", str(tmp_path))
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: driver)
+    monkeypatch.setattr(libgen, "_hg_driver_lib", None)
+    monkeypatch.setattr(libgen, "_hg_primary_contexts", {})
+    binary = tmp_path / "kernel.hgbin"
+    binary.write_bytes(b"test")
+    source = PREDEF_HOST_FUNC_PY.format(function_names="[]", def_args="kernels", kernel_launch_code="pass")
+    binary.with_suffix(".py").write_text(source, encoding="utf-8")
+    legacy = tmp_path / "legacy.hgbin"
+    legacy.write_bytes(b"test")
+    legacy.with_suffix(".py").write_text(
+        "_hg_primary_contexts = {}\ndef _ensure_hg_device(device):\n    raise AssertionError('private context pool')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(torch.cuda, "current_device", Mock(side_effect=[1, 0, 1]))
+    for path in (binary, binary, legacy):
+        generator = libgen.HGRTCLibraryGenerator(Target({"kind": "ppu", "arch": "ppu_15"}))
+        generator.load_lib(str(path))
+        generator.unload(strict=True)
+
+    assert loaded == [11, 10, 11]
+    driver.hgInit.assert_called_once_with(0)
+    assert driver.hgDevicePrimaryCtxRetain.call_count == 2
 
 
 def test_generated_launcher_is_valid_python():

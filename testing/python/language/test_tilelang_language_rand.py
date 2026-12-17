@@ -53,7 +53,12 @@ def tilelang_rand_1d(M=1024, seed=42, generator="curandStatePhilox4_32_10_t"):
 
 @tilelang.testing.requires_cuda(support_required="compile-only")
 def test_default_rng_codegen_uses_curand():
-    program = tilelang_rand_1d.get_tir(M=128, seed=42)
+    @T.prim_func
+    def program(out: T.Tensor((1,), "uint32")):
+        with T.Kernel(1, threads=1):
+            T.rng_init(42, 0, 0)
+            out[0] = T.rng_rand()
+
     target = tilelang.tvm.target.Target({"kind": "cuda", "arch": "sm_80"})
     with target:
         artifact = tilelang.lower(program, target=target)

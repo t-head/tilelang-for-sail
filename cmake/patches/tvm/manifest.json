@@ -77,10 +77,12 @@
     {
       "id": "ppu-torch-cuda-stream-compat",
       "path": "ppu/0003-torch-cuda-stream-compat.patch",
+      "migration_path": "ppu/0003-migrate-legacy-stream-redirect.patch",
       "files": [
         {
           "path": "3rdparty/tvm-ffi/src/ffi/extra/env_context.cc",
           "before_sha256": "941edd8415cca875c010f456f1f06f2f336b8978c64531f4953c1c4d848d490c",
+          "legacy_sha256": "64fceb597839bb1ff226bb0bbd4479f3c1b2a267d64a13f9e359449bf689b6a9",
           "after_sha256": "2a5268d243b3d8b86b40f717a31ac04e53a425ae86348701b878e8b3e4c6c750"
         }
       ]

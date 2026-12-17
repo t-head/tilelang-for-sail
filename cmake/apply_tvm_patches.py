@@ -55,6 +55,8 @@ def _patch_state(tvm_source: Path, entry: dict) -> str:
             states.add("unapplied")
         elif actual == file_entry["after_sha256"]:
             states.add("applied")
+        elif entry.get("migration_path") and actual == file_entry.get("legacy_sha256"):
+            states.add("legacy")
         else:
             raise PatchError(f"Unexpected content in {path}: sha256={actual}")
     if len(states) != 1:
@@ -127,10 +129,14 @@ def apply_patches(tvm_source: Path, manifest: Path) -> None:
     commits, entries = _load_manifest(manifest)
     _verify_commits(tvm_source, commits)
 
-    selected = [(entry, _resolve_patch(manifest, entry["path"])) for entry in entries]
-    states = [(entry, patch, _patch_state(tvm_source, entry)) for entry, patch in selected]
+    states = []
+    for entry in entries:
+        state = _patch_state(tvm_source, entry)
+        path = entry["migration_path"] if state == "legacy" else entry["path"]
+        states.append((entry, _resolve_patch(manifest, path), state))
+
     for entry, patch, state in states:
-        if state == "unapplied":
+        if state != "applied":
             preflight = _run_git_apply(tvm_source, patch, "--check")
             if preflight.returncode != 0:
                 raise PatchError(f"Preflight failed for {entry['id']}:\n{preflight.stderr.strip()}")

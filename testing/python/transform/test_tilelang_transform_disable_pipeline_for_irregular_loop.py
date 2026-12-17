@@ -153,6 +153,15 @@ def _stray_exits(func) -> list[str]:
     return checker.stray
 
 
+def test_global_var_call_preserves_loop_annotations():
+    for annotations in ({}, {"num_stages": 2}):
+        call = tirx.Call("int32", tvm.ir.GlobalVar("callee"), [])
+        loop = For(tirx.Var("i", "int32"), 0, 8, tirx.ForKind.SERIAL, Evaluate(call), annotations=annotations)
+        mod = tvm.IRModule({"main": tirx.PrimFunc([], loop)})
+        result = tl.transform.DisablePipelineForIrregularLoop()(mod)
+        tvm.ir.assert_structural_equal(result["main"], mod["main"])
+
+
 def test_continue_in_pipelined_loop_is_not_pipelined():
     func = _run(_make("continue", "Pipelined"))
     assert not _is_pipelined(func)

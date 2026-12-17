@@ -676,7 +676,7 @@ jobs:
             mkdir -p "$NEW_BUILD_DIR"
             NO_VERSION_LABEL=OFF NO_GIT_VERSION=1 \
               TILELANG_BUILD_DIR="$NEW_BUILD_DIR" \
-              python -m build --wheel || { echo "[FATAL] NEW wheel build failed"; exit 1; }
+              python -m build --wheel -C cmake.define.USE_PPU=ON || { echo "[FATAL] NEW wheel build failed"; exit 1; }
             source "$WORKSPACE/venv_new/bin/activate"
             pip install "$NEW_SRC"/dist/*.whl
             pip install pytest pyyaml==6.0.3 tabulate matplotlib einops
@@ -697,7 +697,7 @@ jobs:
             mkdir -p "$OLD_BUILD_DIR"
             NO_VERSION_LABEL=OFF NO_GIT_VERSION=1 \
               TILELANG_BUILD_DIR="$OLD_BUILD_DIR" \
-              python -m build --wheel || { echo "[FATAL] OLD wheel build failed"; exit 1; }
+              python -m build --wheel -C cmake.define.USE_PPU=ON || { echo "[FATAL] OLD wheel build failed"; exit 1; }
             source "$WORKSPACE/venv_old/bin/activate"
             pip install "$OLD_SRC"/dist/*.whl
             pip install pytest pyyaml==6.0.3 tabulate matplotlib einops

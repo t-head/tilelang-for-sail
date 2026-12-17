@@ -65,7 +65,8 @@ _LOOP_EXIT_OP_SUFFIXES = ("continue_loop", "break_loop", "loop_break")
 
 
 def _is_loop_exit(op: Call) -> bool:
-    return any(op.op.name.endswith(suffix) for suffix in _LOOP_EXIT_OP_SUFFIXES)
+    # A call to another PrimFunc has a GlobalVar callee.
+    return getattr(op.op, "name", "").endswith(_LOOP_EXIT_OP_SUFFIXES)
 
 
 @tirx.functor.visitor

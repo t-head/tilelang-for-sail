@@ -42,6 +42,10 @@ list(REMOVE_ITEM TILE_LANG_PPU_ACTIVE_SRCS
 )
 list(APPEND TILE_LANG_SRCS ${TILE_LANG_PPU_ACTIVE_SRCS})
 
+# A build tree can be reconfigured against a different SDK or without one.
+unset(_TILELANG_PPU_DRIVER_INCLUDE_DIR CACHE)
+unset(_TILELANG_PPU_HGGC_LIBRARY CACHE)
+unset(_TILELANG_PPU_HGGCRT1_LIBRARY CACHE)
 find_path(_TILELANG_PPU_DRIVER_INCLUDE_DIR hggc.h
   HINTS "${PPU_SDK_ROOT}/include"
         "${PPU_SDK_ROOT}/targets/x86_64-linux/include"

@@ -87,6 +87,27 @@ def test_apply_is_idempotent_without_git(tmp_path: Path):
     assert (source / "sample.txt").read_text(encoding="utf-8") == "after\n"
 
 
+def test_migrate_only_exact_legacy_content(tmp_path: Path):
+    source = tmp_path / "source"
+    patch = _make_patch(tmp_path, "change.patch", [("sample.txt", "before", "after")])
+    migration = _make_patch(tmp_path, "upgrade.patch", [("sample.txt", "legacy", "after")])
+    file_entry = _file_entry("sample.txt", "before\n", "after\n")
+    file_entry["legacy_sha256"] = hashlib.sha256(b"legacy\n").hexdigest()
+    entry = _entry(patch, [file_entry])
+    entry["migration_path"] = migration
+    manifest = _write_manifest(tmp_path, [entry])
+
+    _write_file(source, "sample.txt", "legacy\nlocal edit\n")
+    assert _run_helper(source, manifest).returncode != 0
+    assert (source / "sample.txt").read_text(encoding="utf-8") == "legacy\nlocal edit\n"
+
+    for initial in ("legacy\n", "before\n", "after\n"):
+        _write_file(source, "sample.txt", initial)
+        result = _run_helper(source, manifest)
+        assert result.returncode == 0, result.stderr
+        assert (source / "sample.txt").read_text(encoding="utf-8") == "after\n"
+
+
 def test_additive_patch_is_not_reapplied(tmp_path: Path):
     source = tmp_path / "source"
     _write_file(source, "sample.txt", "before\ncontext\n")

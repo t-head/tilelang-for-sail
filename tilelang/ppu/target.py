@@ -74,10 +74,12 @@ def normalize_ppu_target(target: TargetLike) -> Target | dict | str | None:
         normalized["arch"] = normalize_ppu_arch(str(target["arch"]))
         return normalized
     if isinstance(target, Target) and target.kind.name == "ppu" and "arch" in target.attrs:
-        attrs = {key: target.attrs[key] for key in target.attrs.keys()}
-        attrs["kind"] = "ppu"
-        attrs["arch"] = normalize_ppu_arch(str(target.attrs["arch"]))
-        return Target(attrs)
+        arch = normalize_ppu_arch(str(target.attrs["arch"]))
+        if arch == target.attrs["arch"]:
+            return target
+        config = dict(target.export())
+        config["arch"] = arch
+        return Target(config)
     return None
 
 
@@ -93,5 +95,6 @@ def target_ppu_get_warp_size(target: Target) -> int:
     return _ffi_api.TargetPPUGetWarpSize(target)
 
 
-register_target_detector("ppu", _detect_ppu_target)
+# PPU Torch also exposes CUDA APIs, so probe the native device first.
+register_target_detector("ppu", _detect_ppu_target, priority=10)
 register_target_normalizer("ppu", normalize_ppu_target)

@@ -18,6 +18,7 @@ TargetExecutionNormalizer = Callable[[Target, str | None], Target | None]
 class TargetDetectorSpec:
     name: str
     detect: TargetDetector
+    priority: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,11 +42,13 @@ def register_target_detector(
     name: str,
     detect: TargetDetector,
     *,
+    priority: int = 0,
     override: bool = False,
 ) -> TargetDetectorSpec:
+    """Try higher priorities first during auto-detection, preserving registration order for ties."""
     if name in _TARGET_DETECTORS and not override:
         raise ValueError(f"Target detector {name!r} is already registered")
-    spec = TargetDetectorSpec(name=name, detect=detect)
+    spec = TargetDetectorSpec(name=name, detect=detect, priority=priority)
     _TARGET_DETECTORS[name] = spec
     return spec
 
@@ -98,7 +101,7 @@ def normalize_target_for_execution(target: Target, execution_backend: str | None
 
 def auto_detect_target() -> TargetInput:
     errors: list[str] = []
-    for spec in _TARGET_DETECTORS.values():
+    for spec in sorted(_TARGET_DETECTORS.values(), key=lambda spec: spec.priority, reverse=True):
         try:
             detected = spec.detect()
         except Exception as err:

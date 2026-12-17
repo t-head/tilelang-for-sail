@@ -266,11 +266,17 @@ class HGRTCKernelAdapter(BaseKernelAdapter):
         if device == self._execution_device:
             return
         self.lib_generator.unload(strict=True)
-        self.pymodule._ensure_hg_device(device)
+        # The old handles are invalid as soon as unload succeeds.
+        self._execution_device = None
+        self.kernels = {}
         self.lib_generator._device_id = device
-        self.lib_generator._load_module(self.lib_generator.libpath)
-        for name in self.function_names:
-            self.kernels[name] = self.lib_generator.get_kernel(name)
+        try:
+            self.lib_generator._load_module(self.lib_generator.libpath)
+            kernels = {name: self.lib_generator.get_kernel(name) for name in self.function_names}
+        except Exception:
+            self.lib_generator.unload()
+            raise
+        self.kernels = kernels
         self._execution_device = device
 
     def _forward_from_prebuild_lib(self, *args, device: int | None = None, stream: int | None = None):
