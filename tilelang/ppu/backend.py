@@ -7,7 +7,7 @@ from tvm import tirx
 
 from tilelang.backend.device_codegen import DeviceCodegen
 from tilelang.backend.host_codegen import STANDARD_HOST_CODEGENS
-from tilelang.backend.module import BackendModule, register_backend
+from tilelang.backend.module import BackendContext, BackendModule, register_backend
 from tilelang.contrib import hgcc
 from tilelang.env import env
 from tilelang.transform import PassConfigKey
@@ -15,6 +15,23 @@ from tilelang.transform import PassConfigKey
 from . import codegen, execution_backend, pipeline
 
 _GLOBAL_KERNEL_PATTERN = re.compile(r'(?:extern\s+"C"\s+)?__global__\s+void\s+(?:__launch_bounds__\([^\)]*\)\s+)?(\w+)')
+
+
+_DISPATCH_OPTIONS = {
+    PassConfigKey.TL_PPU_D2D_DISPATCH_PINGPONG.value: bool,
+    PassConfigKey.TL_PPU_ONE_BATCH_PER_CE.value: bool,
+    PassConfigKey.TL_PPU_TB_PER_CU.value: int,
+}
+
+
+def validate_dispatch_options(options: dict[str, object], context: BackendContext) -> None:
+    for key, expected in _DISPATCH_OPTIONS.items():
+        if key not in options:
+            continue
+        if context.target.kind.name != "ppu" or context.execution_backend.name != "tvm_ffi":
+            raise ValueError("PPU dispatch options require target='ppu' and execution_backend='tvm_ffi'")
+        if type(options[key]) is not expected:
+            raise TypeError(f"{key} must be a {expected.__name__}")
 
 
 def _raise_on_pdl(node):

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import warnings
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tilelang.backend.module import BackendContext
 
 
 class PassConfigKey(str, Enum):
@@ -252,6 +255,22 @@ class PassConfigKey(str, Enum):
     setting it to ``False`` does not disable the model.
     """
 
+    TL_PPU_D2D_DISPATCH_PINGPONG = "tl.ppu.d2d_dispatch_pingpong"
+    """Alternate CTA dispatch between dies on PPU 1.5 or later (bool, default False).
+
+    Dispatch options require the PPU tvm_ffi backend, PCCL device headers
+    at build time (PCCL_HOME), and libpccl.so.2 at runtime. TileLang requests
+    the policy once per device function before its first launch. PCCL may
+    override it via environment settings or ignore it if the driver lacks
+    dispatch support. Omitting all dispatch options avoids loading PCCL.
+    """
+
+    TL_PPU_ONE_BATCH_PER_CE = "tl.ppu.one_batch_per_ce"
+    """Dispatch one batch per CE (bool, default True, PPU tvm_ffi only)."""
+
+    TL_PPU_TB_PER_CU = "tl.ppu.tb_per_cu"
+    """Thread blocks per CU (int, 1–8, default 1, PPU tvm_ffi only)."""
+
     TL_PPU_ENABLE_N8_COMPAT = "tl.ppu_enable_n8_compat"
     """Enable the PPU layout-inference m16n8 compatibility retry. Default: True
 
@@ -482,9 +501,10 @@ _DEPRECATED_PASS_CONFIG_MESSAGES = {
 }
 
 
-def normalize_pass_configs(pass_configs: dict[str | PassConfigKey, Any] | None) -> dict[str, Any]:
-    """Canonicalize known pass-config keys, apply environment-variable
-    defaults, and emit compatibility warnings."""
+def normalize_pass_configs(
+    pass_configs: dict[str | PassConfigKey, Any] | None, *, backend_context: BackendContext | None = None
+) -> dict[str, Any]:
+    """Canonicalize pass options, apply defaults and validate against a resolved backend."""
     from tilelang.env import env, parse_int_level
 
     normalized: dict[str, Any] = {}
@@ -514,5 +534,10 @@ def normalize_pass_configs(pass_configs: dict[str | PassConfigKey, Any] | None) 
         emit_line_directives = env.get_default_emit_line_directives()
         if emit_line_directives is not None:
             normalized[line_directive_key] = emit_line_directives
+
+    if backend_context is not None and any(key.startswith("tl.ppu.") for key in normalized):
+        from tilelang.ppu.backend import validate_dispatch_options
+
+        validate_dispatch_options(normalized, backend_context)
 
     return normalized

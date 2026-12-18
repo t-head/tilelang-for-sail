@@ -159,8 +159,9 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
             options = list(compile_args.get("options", []))
             options += backend_flags
             compile_args["options"] = options
-        if compile_args:
-            # Precompile with platform and backend-owned toolchain options.
+        if compile_args or self.target.kind.name == "ppu":
+            # Complete the host JIT under _executable_lock so concurrent first
+            # launches share one PPU module and its configured device handles.
             executable.jit(**compile_args)
         return executable
 
@@ -178,6 +179,9 @@ class TVMFFIKernelAdapter(BaseKernelAdapter):
 
     def get_exportable_executable(self) -> tvm.runtime.Executable | tvm.runtime.Module:
         """Return the lazy executable, or the runnable module loaded from disk cache."""
+        if self.executable is None and self.rt_mod is not None and self.target.kind.name == "ppu":
+            # Exporting the source module does not require a runnable host JIT.
+            return runtime.Executable(self.rt_mod)
         return self._get_executable()
 
     def _uses_ffi_callee_allocated_output_abi(self) -> bool:

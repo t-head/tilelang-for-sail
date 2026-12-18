@@ -106,8 +106,6 @@ class JITKernel(Generic[_P, _T]):
         self.prim_func = func
         self.verbose = verbose
 
-        self.pass_configs = normalize_pass_configs(pass_configs)
-
         self.compile_flags = [compile_flags] if isinstance(compile_flags, str) else compile_flags
 
         if backend_context is None:
@@ -123,6 +121,8 @@ class JITKernel(Generic[_P, _T]):
             from tilelang.engine.host_mapped import validate_host_mapped_params
 
             validate_host_mapped_params(func, self.target, self.execution_backend, out_idx)
+
+        self.pass_configs = normalize_pass_configs(pass_configs, backend_context=backend_context)
 
         if self.execution_backend == "cython":
             from tilelang.contrib.cc import get_cplus_compiler
