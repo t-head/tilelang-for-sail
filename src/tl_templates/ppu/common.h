@@ -35,9 +35,9 @@ using int4_t = int4;
 #define htanh cutlass::fast_tanh
 #define hpow powf
 
-#define uint unsigned int
-#define uchar unsigned char
-#define ushort unsigned short
+using uint = unsigned int;
+using uchar = unsigned char;
+using ushort = unsigned short;
 
 #define TL_DEVICE __forceinline__ __device__
 #define TL_DEVICE_NOINLINE __noinline__ __device__
