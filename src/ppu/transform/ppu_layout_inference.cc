@@ -41,6 +41,7 @@
 #include "../../op/parallel.h"
 #include "../../op/region.h"
 #include "../../op/utils.h"
+#include "../../transform/common/bitwise_index_utils.h"
 #include "../../transform/common/loop_fusion_utils.h"
 #include "../../transform/common/pipeline_utils.h"
 #include "../../transform/common/union_find.h"
@@ -1284,6 +1285,7 @@ public:
   static PrimFunc Substitute(PrimFunc f, bool skip_thread_partition = false) {
     arith::Analyzer analyzer;
     PrimFuncNode *fptr = f.CopyOnWrite();
+    fptr->body = BitwiseIndexNormalizer::Normalize(f);
     fptr->body = ParallelLoopFuser::Fuse(f->body);
     LayoutInferenceResult result;
 
