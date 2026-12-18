@@ -123,7 +123,7 @@ def _test_compress(dtype, meta_dtype):
     torch_assert_close(C_tl, C_ref, atol=1e-2, rtol=1e-2)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     "dtype, meta_dtype",
     [

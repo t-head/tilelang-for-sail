@@ -1527,7 +1527,7 @@ def test_update_reduction_axis_stays_scalar():
     torch.testing.assert_close(kern(A), A.sum(dim=1), atol=0, rtol=0)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(("op", "packed_fn"), [("sum", "add2"), ("max", "max2")])
 def test_update_packed_fp16(op, packed_fn):
     """A vectorized fp16 combine takes the packed-math fast path: codegen

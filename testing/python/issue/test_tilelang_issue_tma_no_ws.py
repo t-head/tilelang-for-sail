@@ -12,7 +12,7 @@ def _compile_tvm_ffi(func, pass_configs, **kwargs):
     with tilelang.testing.without_kernel_cache():
         return tilelang.compile(
             func,
-            target="cuda",
+            target="auto",
             execution_backend="tvm_ffi",
             pass_configs=pass_configs,
             **kwargs,
@@ -156,7 +156,7 @@ def test_guarded_pure_tma_pipeline_keeps_auto_warp_specialize():
     torch.cuda.synchronize()
 
 
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_num_stages_zero_cp_async_only_does_not_auto_warp_specialize():
     """num_stages=0 should keep cp.async-only loops out of auto-WS."""
 
@@ -196,7 +196,7 @@ def test_num_stages_zero_cp_async_only_does_not_auto_warp_specialize():
     torch.cuda.synchronize()
 
 
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_num_stages_one_cp_async_only_keeps_non_ws_launch_shape():
     """Stage-1 cp.async-only loops should stay non-WS on Hopper."""
 

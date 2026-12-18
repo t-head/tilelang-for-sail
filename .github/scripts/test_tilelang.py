@@ -1080,16 +1080,23 @@ def main(argv: list[str] | None = None) -> int:
         "convolution",
         "deepseek_mhc",
         "deepseek_nsa",
+        "deepseek_v32",
         "deepseek_v4",
+        "dequantize_gemm",
         "elementwise",
         "gdn",
         "gemm_splitk",
         "gemm_streamk",
         "gemv",
+        "grouped_gemm",
         "kda",
         "norm",
         "seer_attention",
         "topk",
+        "blocksparse_gemm",
+        "flash_decoding",
+        "fusedmoe",
+        "gemm_fp8",
     ]
     EXAMPLE_PREFIX = "examples"
 

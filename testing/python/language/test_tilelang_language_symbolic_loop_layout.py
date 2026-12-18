@@ -14,7 +14,7 @@ import tilelang.testing
 from tilelang.layout import Layout
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("dynamic_axis", [0, 1])
 def test_symbolic_parallel_loop_layout(dynamic_axis):
     n = T.dynamic("n")
@@ -32,7 +32,7 @@ def test_symbolic_parallel_loop_layout(dynamic_axis):
         torch.testing.assert_close(compiled(a), a, rtol=0, atol=0)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_symbolic_noninjective_shared_layout_rejected():
     # Layout inference checks injectivity before the symbolic-extent rejection
     # in makeBufferWithLayout, so a non-injective symbolic map must still fail

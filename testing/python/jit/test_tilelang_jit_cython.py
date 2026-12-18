@@ -326,7 +326,7 @@ def test_cython_pdl():
     print("pdl test passed!")
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_cython_dynamic_shape_output_before_input():
     """An output may precede the input that supplies its symbolic dimension.
 

@@ -521,7 +521,7 @@ def test_cast_buffers_wrapped_in_lexical_alloc_scope():
 # =============================================================================
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_local_to_memory():
     """Test CUDA codegen for local → memory with vectorized copy."""
 
@@ -543,7 +543,7 @@ def test_codegen_local_to_memory():
     assert "fp4_e2_16_t" in source, "Expected vectorized fp4 copy in generated code"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_memory_to_local():
     """Test CUDA codegen for memory → local with vectorized copy."""
 
@@ -563,7 +563,7 @@ def test_codegen_memory_to_local():
     assert "b_local_cast" in source, "Expected local cast buffer in generated code"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_fp8_local_to_memory():
     """Test CUDA codegen for fp8 local → memory."""
 
@@ -585,7 +585,7 @@ def test_codegen_fp8_local_to_memory():
     assert "fp8" in source and "cvt" in source, "Expected fp8 conversion"
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_no_cast_buffer_same_dtype():
     """Test no cast buffer when dtypes are the same."""
 
@@ -649,8 +649,7 @@ def test_e2e_bf16_global_to_frag():
     torch.testing.assert_close(b, a, rtol=0, atol=0)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(8)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(8, 0))
 def test_e2e_bf16_global_shared_frag():
     """bf16 global -> shared -> float32 frag -> bf16 global: roundtrip should be lossless.
 
@@ -686,8 +685,7 @@ def test_e2e_bf16_global_shared_frag():
     torch.testing.assert_close(b, a, rtol=0, atol=0)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(9)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_e2e_fp8_global_to_frag():
     """fp8 global -> float32 frag -> fp8 global: roundtrip should be lossless.
 
@@ -727,8 +725,7 @@ def test_e2e_fp8_global_to_frag():
     )
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(9)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_e2e_fp8_manual_decouple():
     """fp8 with manually decoupled copy stages: same result as auto-decoupled.
 
@@ -771,8 +768,7 @@ def test_e2e_fp8_manual_decouple():
     )
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(9)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_e2e_scalar_load_no_cast_buffer():
     """Test that scalar memory load (b[0]) is not decoupled into a cast buffer.
 
@@ -845,7 +841,7 @@ def test_no_transform_evaluate_root_opaque_intrinsic():
     _check(before, after)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_codegen_pipelined_int64_index_cp_async_operands():
     """Test that pipelined global→shared copies keep global/shared cp_async operands.
 

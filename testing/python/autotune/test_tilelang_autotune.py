@@ -203,7 +203,7 @@ def test_autotune_get_configs():
     get_configs()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_autotune_matmul():
     matmul(1024, 1024, 1024)
 

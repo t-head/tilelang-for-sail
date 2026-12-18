@@ -87,10 +87,9 @@ def test_sm75_fp64_gemm_fma_matches_torch():
     tilelang.testing.torch_assert_close(c, a @ b, rtol=1e-8, atol=1e-8)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_eq(7, 5)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(7, 5), cuda_mode="eq")
 def test_sm75_bf16_gemm_fma_matches_torch():
-    kernel = tilelang.compile(_make_ss_gemm(64, 64, 32, T.bfloat16, T.float32), target="cuda", out_idx=[2])
+    kernel = tilelang.compile(_make_ss_gemm(64, 64, 32, T.bfloat16, T.float32), target="auto", out_idx=[2])
     a = torch.randn((64, 32), device="cuda", dtype=torch.bfloat16)
     b = torch.randn((32, 64), device="cuda", dtype=torch.bfloat16)
     c = kernel(a, b)

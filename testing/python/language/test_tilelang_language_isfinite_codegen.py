@@ -18,7 +18,7 @@ def _get_isfinite_source() -> str:
             pred = T.isfinite(x[0])
             y[0] = T.if_then_else(pred, 1, 0)
 
-    artifact = tilelang.lower(main, target="cuda")
+    artifact = tilelang.lower(main, target="auto")
     return artifact.kernel_source
 
 
@@ -31,7 +31,7 @@ def _get_isfinite_expr(code: str) -> str:
     raise AssertionError("Failed to find CUDA isfinite call in generated source")
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_isfinite_codegen_uses_cuda_intrinsic():
     """Check T.isfinite lowers to CUDA's isfinite for float32."""
     src = _get_isfinite_source()

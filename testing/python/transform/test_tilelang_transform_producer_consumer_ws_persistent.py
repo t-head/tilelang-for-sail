@@ -425,8 +425,7 @@ def test_ws_pass_applies_under_persistent_dynamic_bound():
     assert "tl_tiled_ws_applied" in script
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_end_to_end_t_persistent_matmul_correctness():
     import torch
 
@@ -440,8 +439,7 @@ def test_ws_end_to_end_t_persistent_matmul_correctness():
     torch.testing.assert_close(C.float(), ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_end_to_end_persistent_serial_matmul_correctness():
     import torch
 
@@ -504,8 +502,7 @@ def test_ws_persistent_misaligned_k_matches_wsoff_reference():
     torch.testing.assert_close(got, ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_persistent_guarded_lt_matches_wsoff_reference():
     """``if k < 2`` guard: ``PhaseCounter`` must persist across outer tiles."""
     import torch
@@ -532,8 +529,7 @@ def test_ws_persistent_guarded_lt_matches_wsoff_reference():
     torch.testing.assert_close(got, ref, rtol=1e-2, atol=1e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_persistent_guarded_eq_matches_wsoff_reference():
     """``if k == 0 or k == 2`` guard: MVB compound stage expression must
     be rewritten to the same counter as the barrier parity.
@@ -604,8 +600,7 @@ def test_ws_persistent_shifted_mod_guard_matches_wsoff_reference():
     _check_shifted_mod_guard(persistent=True)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_persistent_num_stages_one():
     """``num_stages == 1`` exercises the ``StageExpr`` short-circuit branch.
 
@@ -631,8 +626,7 @@ def test_ws_persistent_num_stages_one():
     torch.testing.assert_close(C.float(), ref, rtol=5e-2, atol=5e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_persistent_deep_pipeline_num_stages_three():
     """``num_stages == 3`` deep pipeline across multiple persistent waves.
 
@@ -658,8 +652,7 @@ def test_ws_persistent_deep_pipeline_num_stages_three():
     torch.testing.assert_close(C.float(), ref, rtol=5e-2, atol=5e-2)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 def test_ws_persistent_guarded_deep_pipeline_matches_wsoff_reference():
     """Triple-stress: persistent outer + guarded inner + deep pipeline.
 

@@ -15,9 +15,15 @@ def stores(func):
     return result
 
 
-@pytest.fixture(params=["ir", pytest.param("cuda", marks=tilelang.testing.requires_cuda.marks())])
+@pytest.fixture(
+    params=[
+        "ir",
+        pytest.param("cuda", marks=tilelang.testing.requires_cuda.marks()),
+        pytest.param("ppu", marks=pytest.mark.skipif(not tilelang.testing._check_is_ppu(), reason="Requires PPU target")),
+    ]
+)
 def check_kernel(request):
-    """Retain CPU-only frontend coverage and execute the same PrimFunc on CUDA."""
+    """Retain CPU-only frontend coverage and execute the same PrimFunc on CUDA or PPU."""
 
     def check(func, expected, *inputs, initial=None):
         if request.param == "ir":
@@ -26,7 +32,7 @@ def check_kernel(request):
         # Detect missing stores and writes to positions that should remain untouched.
         output = torch.full_like(expected, -9999) if initial is None else torch.tensor(initial, device="cuda", dtype=torch.int32)
         inputs = [torch.tensor(value, device="cuda", dtype=torch.int32) for value in inputs]
-        kernel = tilelang.compile(func, target="cuda")
+        kernel = tilelang.compile(func, target=request.param)
         kernel(*inputs, output)
         torch.testing.assert_close(output, expected, rtol=0, atol=0)
 
@@ -204,7 +210,7 @@ def test_comprehension_scope(check_kernel):
     check_kernel(main, [3, 1, 2, 3])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_pythonic_kernel():
     @T.prim_func
     def main(B: T.Tensor((256,), "int32")):
@@ -214,7 +220,7 @@ def test_pythonic_kernel():
                 for offset, value in enumerate(table[:4]):
                     B[i * 32 + T.get_thread_binding(0)] = i * 10 + value + offset
 
-    kernel = tilelang.compile(main, out_idx=[0], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[0], target="auto")
     actual = kernel()
     expected = torch.arange(8, device="cuda", dtype=torch.int32).repeat_interleave(32) * 10 + 3
     torch.testing.assert_close(actual, expected)
@@ -405,7 +411,7 @@ def test_comprehensions_accept_shape_and_buffer_containers(check_kernel):
         check_kernel(main, [size, -3, 11], [-3] * size, [11] * size)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("bounds, start", [((4,), 0), ((1, 7, 2), 3), ((5, -1, -2), -2), ((0,), 0)])
 def test_symbolic_comprehension_kernel(bounds, start):
     n = T.dynamic("n")
@@ -420,7 +426,7 @@ def test_symbolic_comprehension_kernel(bounds, start):
                 for value in values:
                     B[index] += value
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     for size in [1, 32, 65]:
         a = torch.arange(size, device="cuda", dtype=torch.int32)
         expected = torch.zeros_like(a)
@@ -460,7 +466,7 @@ def test_python_loop_preserves_value_scope(stop_early, check_kernel):
     check_kernel(main, [8 if stop_early else 14], [7, 13])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize("loop", [T.serial, range])
 @pytest.mark.parametrize("control", ["break", "continue"])
 def test_device_loop_control_inside_python_loop(loop, control):
@@ -478,7 +484,7 @@ def test_device_loop_control_inside_python_loop(loop, control):
                     total += i
                 B[offset] = total
 
-    kernel = tilelang.compile(main, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(main, out_idx=[1], target="auto")
     for stop in [0, 3, 7]:
         a = torch.tensor([stop], dtype=torch.int32, device="cuda")
         expected = sum(range(stop)) if control == "break" else sum(range(8)) - stop

@@ -40,7 +40,7 @@ def kernel_alloc_var_ne(data):
     return out
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_alloc_var_eq():
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Immutable value.*is re-bound")
@@ -50,7 +50,7 @@ def test_alloc_var_eq():
         torch.testing.assert_close(result, expected)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_alloc_var_ne():
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Immutable value.*is re-bound")

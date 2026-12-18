@@ -4,7 +4,7 @@ import tilelang.testing
 import tilelang.language as T
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_1719_layout_1():
     @tilelang.jit
     def _buggy_kernel():
@@ -40,7 +40,7 @@ def test_issue_1719_layout_2():
     assert "tmp2[(((int)threadIdx.x) & 3)]" not in kernel.get_kernel_source()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_1719_layout_3():
     @tilelang.jit
     def _buggy_kernel(A, dtype=T.float32):

@@ -525,39 +525,36 @@ def test_correctness_fma2(dtype_name):
         torch.testing.assert_close(d, ref, atol=1e-2, rtol=1e-1)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(10)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 @pytest.mark.parametrize("op_name,reduce_func", [(op_name, reduce_func) for op_name, reduce_func, _ in _REDUCE_OPS])
 def test_correctness_auto_vec_reduce_f32(op_name, reduce_func):
     func = _make_auto_vec_reduce_kernel(reduce_func)
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     a = torch.randn((M, 128), device="cuda", dtype=torch.float32)
     result = kernel(a)
     reference = _torch_reduce(a, op_name)
     torch.testing.assert_close(result, reference, atol=1e-5, rtol=1e-5)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(10)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 @pytest.mark.parametrize("op_name,reduce_func", [("sum", T.reduce_sum), ("abssum", T.reduce_abssum)])
 def test_correctness_auto_vec_reduce_f32_disable_fadd2(op_name, reduce_func):
     func = _make_auto_vec_reduce_kernel(reduce_func, annotations={"enable_fadd2": False})
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     a = torch.randn((M, 128), device="cuda", dtype=torch.float32)
     result = kernel(a)
     reference = _torch_reduce(a, op_name)
     torch.testing.assert_close(result, reference, atol=1e-5, rtol=1e-5)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(10)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 @pytest.mark.parametrize("op_name,reduce_func", [("sum", T.reduce_sum), ("abssum", T.reduce_abssum)])
 def test_correctness_auto_vec_reduce_f32_disable_fadd2_pass_config(op_name, reduce_func):
     func = _make_auto_vec_reduce_kernel(reduce_func)
     kernel = tilelang.compile(
         func,
         out_idx=[1],
-        target="cuda",
+        target="auto",
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_FP32X2_REDUCTION: False},
     )
     a = torch.randn((M, 128), device="cuda", dtype=torch.float32)
@@ -566,21 +563,19 @@ def test_correctness_auto_vec_reduce_f32_disable_fadd2_pass_config(op_name, redu
     torch.testing.assert_close(result, reference, atol=1e-5, rtol=1e-5)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(10)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 def test_correctness_auto_vec_batched_reduce_f32():
     func = _make_auto_vec_batched_reduce_kernel(T.reduce_sum)
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     a = torch.randn((M, 64), device="cuda", dtype=torch.float32)
     result = kernel(a)
     torch.testing.assert_close(result, torch.sum(a, dim=1), atol=1e-5, rtol=1e-5)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version(10)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 def test_correctness_auto_vec_batched_reduce_f32_workspace():
     func = _make_auto_vec_batched_reduce_workspace_kernel()
-    kernel = tilelang.compile(func, out_idx=[1], target="cuda")
+    kernel = tilelang.compile(func, out_idx=[1], target="auto")
     source = kernel.get_kernel_source()
     allreduce_call = next(line for line in source.splitlines() if "AllReduce<" in line)
     assert "make_int2" not in allreduce_call

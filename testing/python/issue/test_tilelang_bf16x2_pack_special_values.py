@@ -9,7 +9,7 @@ from examples.dequantize_gemm.quantize.quantization import (
 )
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_f32x2_to_bf16x2_preserves_nan_and_inf():
     """RNE bf16 packing must not round inf/NaN bit patterns."""
 
@@ -23,7 +23,7 @@ def test_f32x2_to_bf16x2_preserves_nan_and_inf():
             out[bx * 2] = decoded[0]
             out[bx * 2 + 1] = decoded[1]
 
-    kernel = tilelang.compile(main, target="cuda")
+    kernel = tilelang.compile(main, target="auto")
     bits = torch.tensor(
         [0x7FFF8C22, 0x7FFFFFFF, 0x7F800000, 0xFF800000],
         dtype=torch.uint32,

@@ -316,8 +316,7 @@ def test_stg128_predicated_codegen():
     assert "store_global_128" in src, "Expected store_global_128 call in generated CUDA source"
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(10, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(10, 0))
 def test_stg256_predicated_codegen():
     """Test that stg256 with predicate generates tl::store_global_256_conditional(ptr, val, pred) in CUDA source."""
 

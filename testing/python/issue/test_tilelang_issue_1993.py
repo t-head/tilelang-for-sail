@@ -29,7 +29,7 @@ def _issue1993_static_grid():
     return kernel
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_1993_dynamic_zero_grid_dim():
     """Regression test for issue #1993.
 
@@ -53,7 +53,7 @@ def test_issue_1993_dynamic_zero_grid_dim():
         torch.cuda.synchronize()
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_1993_static_zero_grid_dim():
     """Regression test for issue #1993.
 

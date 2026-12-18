@@ -205,7 +205,7 @@ def test_cuda_atomic_add_use_tma_rejected_on_cpu():
         tilelang.compile(main, target="c", out_idx=[1])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_cuda_hinted_copy_compiles_and_runs():
     @tilelang.jit(out_idx=[-1])
     def add(N):

@@ -142,7 +142,7 @@ def run_sliced_operand(M, N, K, block_M, block_N, block_K, dtype, split, operand
         kernel = tilelang.compile(
             _matmul_sliced(M, N, K, block_M, block_N, block_K, dtype, split, operand, transposed, sliced),
             out_idx=[2],
-            target="cuda",
+            target="auto",
             pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         )
         outputs[sliced] = kernel(a, b).float()
@@ -153,8 +153,7 @@ def run_sliced_operand(M, N, K, block_M, block_N, block_K, dtype, split, operand
     torch.testing.assert_close(outputs[True], ref, rtol=1e-2, atol=1)
 
 
-@tilelang.testing.requires_cuda
-@tilelang.testing.requires_cuda_compute_version_ge(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0))
 @pytest.mark.parametrize("operand", ["A", "B"])
 @pytest.mark.parametrize("transposed", [False, True])
 @pytest.mark.parametrize("block_K", [64, 128, 256])

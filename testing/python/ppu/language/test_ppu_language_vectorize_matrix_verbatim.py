@@ -17,8 +17,9 @@ compile at 128 bits, which keeps the test portable and still covers the
 # (test_vectorize_matrix_compiles, test_pred_copy_fp4_numeric,
 # test_pred_copy_int4_numeric, test_fill_scalar_var_fp4_numeric), with only
 # the dialect import, device gate, and target switched to PPU.
-# The other 4 numeric fill cases (int4 nonzero, fp8, int8, fp16) do not depend
-# on this change and are covered in test_ppu_language_vectorize_matrix.py;
+# The other 4 numeric fill cases (int4 nonzero, fp8, int8, fp16) run in place
+# in testing/python/language/test_tilelang_language_vectorize_matrix.py via
+# @tilelang.testing.requires_cuda_or_ppu;
 # test_fill_scalar_var_fp32_numeric exercises CUDA execution backends and is
 # intentionally omitted here.
 

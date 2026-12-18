@@ -987,11 +987,11 @@ def test_while_scope_is_scheduled():
     )
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_while_scope_numerical():
     kernel = tilelang.compile(
         _persistent_while_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -999,11 +999,11 @@ def test_while_scope_numerical():
     torch.testing.assert_close(kernel(a), a)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_pipelined_load_numerical():
     kernel = tilelang.compile(
         _pipelined_load_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1011,11 +1011,11 @@ def test_pipelined_load_numerical():
     torch.testing.assert_close(kernel(a), a)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_two_cycles_numerical():
     kernel = tilelang.compile(
         _two_cycle_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1023,11 +1023,11 @@ def test_two_cycles_numerical():
     torch.testing.assert_close(kernel(a), a)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_gather_bind_numerical():
     kernel = tilelang.compile(
         _gather_kernel(worker_uses_index=True),
-        target="cuda",
+        target="auto",
         out_idx=[2],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1039,11 +1039,11 @@ def test_gather_bind_numerical():
     torch.testing.assert_close(actual[indices.long()], a[indices.long()])
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_local_chain_numerical():
     kernel = tilelang.compile(
         _local_chain_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1052,11 +1052,11 @@ def test_local_chain_numerical():
     torch.testing.assert_close(kernel(a), expected)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_worker_gemm_numerical():
     kernel = tilelang.compile(
         _local_accumulator_gemm(),
-        target="cuda",
+        target="auto",
         out_idx=[2],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1163,11 +1163,11 @@ def test_non_tma_layout_copy_stays_worker():
     )
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_non_tma_layout_numerical():
     kernel = tilelang.compile(
         _non_tma_layout_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )
@@ -1223,11 +1223,11 @@ def test_cp_async_copy_is_a_load_producer():
     assert "ptx_cp_async_barrier_noinc" in script
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_cp_async_load_numerical():
     kernel = tilelang.compile(
         _cp_async_load_kernel(),
-        target="cuda",
+        target="auto",
         out_idx=[1],
         pass_configs={"tl.enable_auto_warp_specialization": "role_based"},
     )

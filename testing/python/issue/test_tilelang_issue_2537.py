@@ -107,7 +107,7 @@ def test_square_covering_warps_numeric():
     _check(16, 104, 32, 416, GemmWarpPolicy.Square)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_square_divisible_control_numeric():
     """Control: N=96 divides evenly across 12 warps; unchanged by the fix."""
     _check(16, 96, 32, 384, GemmWarpPolicy.Square)
@@ -125,7 +125,7 @@ def test_fullcol_fallback_covering_numeric():
     _check(192, 104, 32, 384, GemmWarpPolicy.FullCol, pass_configs=_FORCE_MMA)
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_fullrow_fallback_covering_numeric():
     """FullRow, M=48, 8 warps used to die on an internal ICHECK
     (m_warp = 48 / 16 = 3 does not divide 8).  The fixed search falls back
@@ -171,7 +171,7 @@ def test_wgmma_fullcol_uncovered_m_rejected():
         tilelang.compile(_matmul(336, 16, 32, 640, GemmWarpPolicy.FullCol), out_idx=[2])
 
 
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq")
 def test_wgmma_square_conserved_control_numeric():
     """Control: WGMMA Square, M=64, N=96, 4 warps picks (4, 1) both before and
     after the fix (warp_col_tiles=96); the partition is conserved and the
@@ -179,7 +179,7 @@ def test_wgmma_square_conserved_control_numeric():
     _check(64, 96, 32, 128, GemmWarpPolicy.Square)
 
 
-@tilelang.testing.requires_cuda_compute_version_eq(9, 0)
+@tilelang.testing.requires_cuda_or_ppu_compute_version(cuda=(9, 0), cuda_mode="eq")
 def test_wgmma_fullrow_factoring_numeric():
     """WGMMA FullRow, M=128, 12 warps used to die on an internal ICHECK
     (cand=8 does not divide 12).  The fixed search picks (4, 3) with

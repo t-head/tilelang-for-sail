@@ -56,7 +56,7 @@ def run_persistent_visit_3d(d0: int, d1: int, d2: int, sm_num: int):
     )
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 def test_issue_2433():
     """Reproduce the failure table from the issue and the divisor controls.
 

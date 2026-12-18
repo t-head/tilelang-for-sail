@@ -21,7 +21,7 @@ def _run_non_broadcast_8bit_vector_add(lanes, dtype, torch_dtype):
             for i in T.vectorized(n):
                 c[i] = a[i] + b[i]
 
-    kernel = tilelang.compile(main, target="cuda")
+    kernel = tilelang.compile(main, target="auto")
     source = kernel.get_kernel_source()
 
     if torch_dtype is torch.int8:
@@ -38,7 +38,7 @@ def _run_non_broadcast_8bit_vector_add(lanes, dtype, torch_dtype):
     return source
 
 
-@tilelang.testing.requires_cuda
+@tilelang.testing.requires_cuda_or_ppu
 @pytest.mark.parametrize(
     ("lanes", "dtype", "torch_dtype"),
     [(lanes, dtype, torch_dtype) for lanes in [8, 16] for dtype, torch_dtype in [("int8", torch.int8), ("uint8", torch.uint8)]],
