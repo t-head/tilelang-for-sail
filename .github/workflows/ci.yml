@@ -888,7 +888,9 @@ jobs:
           command: |
             git config --global --add safe.directory '*'
             cd /workspace/source
-            unset PIP_INDEX_URL
+            export PIP_INDEX_URL="https://mirrors.aliyun.com/pypi/simple/"
+            export PIP_TRUSTED_HOST="mirrors.aliyun.com"
+            unset PIP_EXTRA_INDEX_URL
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
             source /usr/local/PPU_SDK/envsetup.sh
 
