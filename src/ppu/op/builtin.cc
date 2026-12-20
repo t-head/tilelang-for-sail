@@ -15,6 +15,7 @@ namespace tl {
 
 using namespace tirx;
 
+TVM_REGISTER_PASS_CONFIG_OPTION(kEnablePPURegisterPipeline, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableAIULower, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzl, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzlCostModel, Bool);
