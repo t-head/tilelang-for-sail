@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 from collections.abc import Callable
+from contextlib import nullcontext
 
 from tilelang import tvm
 from tvm.tirx import PrimFunc
@@ -16,6 +17,7 @@ from tilelang.autotuner.param import CompileArgs
 from tilelang.backend.module import create_backend_context
 from tilelang.engine.lower import lower_to_host_device_ir, device_codegen, host_codegen
 from tilelang.engine.param import CompiledArtifact
+from tilelang.jit import _DEBUG_COMPILE_LOCK, _dumps_debug_artifacts
 from tilelang.jit.adapter import TVMFFIKernelAdapter
 from tilelang.jit.abi import prepare_tvm_ffi_callee_allocated_outputs
 from tilelang.jit.kernel import JITKernel
@@ -58,7 +60,13 @@ def compile_grouped_unit_tvm_ffi(
     """
     timing_tool = create_pass_timing_tool(compile_args.pass_configs)
     tools = [timing_tool] if timing_tool is not None else []
-    with compile_pass_instrumentation(name="grouped-tvm-ffi", tools=tools):
+    # Each grouped unit builds its own DumpIR with a per-instance counter, so units
+    # running concurrently must not share the dump directory.
+    raw_pass_configs = dict(compile_args.pass_configs) if compile_args.pass_configs else {}
+    with (
+        _DEBUG_COMPILE_LOCK if _dumps_debug_artifacts(raw_pass_configs) else nullcontext(),
+        compile_pass_instrumentation(name="grouped-tvm-ffi", tools=tools),
+    ):
         pass_configs = normalize_pass_configs(compile_args.pass_configs)
         pass_configs = _with_device_compile_flags(pass_configs, compile_args.compile_flags)
         base_pass_instruments = []
