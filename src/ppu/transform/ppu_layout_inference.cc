@@ -49,6 +49,7 @@
 #include "arith/ir_mutator_with_analyzer.h"
 #include "arith/ir_visitor_with_analyzer.h"
 #include "backend/common/target_utils.h"
+#include "bitwise_index_utils.h"
 #include "tir/transforms/ir_utils.h"
 
 namespace tvm {
@@ -1284,6 +1285,7 @@ public:
   static PrimFunc Substitute(PrimFunc f, bool skip_thread_partition = false) {
     arith::Analyzer analyzer;
     PrimFuncNode *fptr = f.CopyOnWrite();
+    fptr->body = BitwiseIndexNormalizer::Normalize(f);
     fptr->body = ParallelLoopFuser::Fuse(f->body);
     LayoutInferenceResult result;
 
