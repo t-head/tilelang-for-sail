@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "ppu/op/cache_policy.h"
 #include "target/source/codegen_c.h"
 
 namespace tvm {
@@ -168,8 +169,16 @@ private:
   int32_t GetWmmaFragmentSize(const std::string &scope, const VarNode *variable,
                               int32_t size);
 
-  std::vector<std::string> eviction_policy_names_ = {
-      "EVICT_NORMAL", "EVICT_FIRST", "EVICT_LAST"};
+  // Scoped cache policies active for global buffer variables.
+  std::unordered_map<const VarNode *, tvm::tl::ppu::LoadCachePolicy>
+      load_cache_policy_;
+  std::unordered_map<const VarNode *, tvm::tl::ppu::StoreCachePolicy>
+      store_cache_policy_;
+  bool IsGlobalBufferVar(const BufferNode *buffer) const;
+  tvm::tl::ppu::LoadCachePolicy
+  GetActiveLoadCachePolicy(const VarNode *buffer_var) const;
+  tvm::tl::ppu::StoreCachePolicy
+  GetActiveStoreCachePolicy(const VarNode *buffer_var) const;
   std::unordered_set<std::string> bf16_supported_ops_ = {
       "bf1622float2", "bf1622int16", "float22bf162", "bf162bf162"};
 };
