@@ -12,3 +12,16 @@ from .macro.mma_sp_macro_generator import PPUSparseTensorCoreIntrinEmitter  # no
 
 from .layout.mma_layout import get_swizzle_layout  # noqa: F401
 from .layout.mma_layout import make_mma_swizzle_layout  # noqa: F401
+from .cache_policy import (  # noqa: F401
+    __ldg,
+    __ldcv,
+    __ldcg,
+    __ldcs,
+    __ldca,
+    __stwt,
+    __stcg,
+    __stcs,
+    __stwb,
+    copy_annotations,
+    ppu_aiu_load,
+)

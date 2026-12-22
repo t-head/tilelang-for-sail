@@ -37,6 +37,85 @@ bool IsValidCPAsyncTransferBytes(int64_t bytes) {
   return bytes == 4 || bytes == 8 || bytes == 16;
 }
 
+bool IsSupportedCachedAccessBytes(DataType t) {
+  return tvm::tl::ppu::IsSupportedPPUCachedAccessBytes(t);
+}
+
+void BindPureScalarInt(arith::Analyzer *analyzer, const Var &var,
+                       const PrimExpr &value) {
+  if (var.dtype().is_scalar() && value.dtype().is_scalar() &&
+      (var.dtype().is_int() || var.dtype().is_uint()) &&
+      (value.dtype().is_int() || value.dtype().is_uint()) &&
+      tirx::SideEffect(value) <= tirx::CallEffectKind::kPure) {
+    analyzer->Bind(var, value, /*allow_override=*/true);
+  }
+}
+
+void CheckActivePolicyElemDType(DataType element_dtype, DataType value_dtype,
+                                const char *policy_name, bool is_store) {
+  const char *kind = is_store ? "store" : "load";
+  ICHECK(!element_dtype.is_bool() && !value_dtype.is_bool())
+      << "Explicit PPU " << kind << "_cache_policy \"" << policy_name
+      << "\" is not supported for bool global " << kind << "s.";
+  if ((element_dtype == DataType::Int(4) ||
+       element_dtype == DataType::UInt(4)) &&
+      element_dtype.is_scalar() && value_dtype.is_scalar()) {
+    ICHECK(false) << "Explicit PPU " << kind << "_cache_policy \""
+                  << policy_name
+                  << "\" is not supported for scalar packed int4/uint4 global "
+                  << kind << "s; use vectorized byte-aligned copies instead.";
+  }
+  ICHECK(element_dtype.bits() >= 8 && value_dtype.bits() >= 8)
+      << "Explicit PPU " << kind << "_cache_policy \"" << policy_name
+      << "\" is not supported for packed sub-byte global " << kind << "s ("
+      << element_dtype << " / " << value_dtype << ").";
+}
+
+std::string ParseLoadPolicyTemplateArg(const CallNode *op) {
+  auto val = op->annotations.Get("cache_policy");
+  if (!val) {
+    return "";
+  }
+  const auto *str = val->as<StringImmNode>();
+  ICHECK(str) << "cache_policy annotation must be a string";
+  auto parsed = tvm::tl::ppu::TryParseLoadCachePolicy(str->value);
+  ICHECK(parsed.has_value())
+      << "Unsupported load cache_policy: \"" << str->value << "\"";
+  return std::string("<") + tvm::tl::ppu::LoadCachePolicyCppEnum(*parsed) + ">";
+}
+
+std::string ParseStorePolicyTemplateArg(const CallNode *op) {
+  auto val = op->annotations.Get("cache_policy");
+  if (!val) {
+    return "";
+  }
+  const auto *str = val->as<StringImmNode>();
+  ICHECK(str) << "cache_policy annotation must be a string";
+  auto parsed = tvm::tl::ppu::TryParseStoreCachePolicy(str->value);
+  ICHECK(parsed.has_value())
+      << "Unsupported store cache_policy: \"" << str->value << "\"";
+  return std::string("<") + tvm::tl::ppu::StoreCachePolicyCppEnum(*parsed) +
+         ">";
+}
+
+Optional<Var> ExtractAccessPtrVar(const PrimExpr &expr) {
+  if (const auto *call = expr.as<CallNode>()) {
+    if (call->op.same_as(builtin::tvm_access_ptr()) &&
+        call->args.size() >= 2U) {
+      if (const auto *var = call->args[1].as<VarNode>()) {
+        return GetRef<Var>(var);
+      }
+      return Optional<Var>();
+    }
+    if (call->op.same_as(builtin::address_of()) && !call->args.empty()) {
+      if (const auto *bl = call->args[0].as<BufferLoadNode>()) {
+        return bl->buffer->data;
+      }
+    }
+  }
+  return Optional<Var>();
+}
+
 std::optional<DataType> GetAccessPtrElementType(const PrimExpr &expr) {
   const auto *ptr_call = expr.as<CallNode>();
   if (ptr_call == nullptr) {
@@ -744,6 +823,8 @@ void CodeGenTileLangPPU::VisitStmt_(const tirx::ForNode *op) {
   stream << ' ' << vid << " = " << start << "; " << vid << " < " << extent
          << "; ++" << vid << ") {\n";
   int for_scope = BeginScope();
+  GetAnalyzer()->Bind(op->loop_var, Range::FromMinExtent(op->min, op->extent),
+                      /*allow_override=*/true);
   PrintStmt(op->body);
   this->EndScope(for_scope);
   PrintIndent();
@@ -2173,6 +2254,62 @@ std::string CodeGenTileLangPPU::GetBufferRef(DataType t,
   return os.str();
 }
 
+arith::Analyzer *CodeGenTileLangPPU::GetAnalyzer() {
+  if (!analyzer_) {
+    analyzer_ = std::make_unique<arith::Analyzer>();
+  }
+  return analyzer_.get();
+}
+
+std::string CodeGenTileLangPPU::GetBufferBasePtr(DataType elem_dtype,
+                                                 const BufferNode *buffer,
+                                                 bool is_const) {
+  const VarNode *buffer_var = buffer->data.get();
+  std::string vid = GetVarID(buffer_var);
+  auto it = fp4_packed_buffers_.find(buffer_var);
+  if (it != fp4_packed_buffers_.end()) {
+    vid = it->second;
+  }
+  if (!HandleTypeMatch(buffer_var, elem_dtype)) {
+    std::ostringstream os;
+    os << "(" << (is_const ? "(const " : "(");
+    PrintType(elem_dtype, os);
+    os << "*)" << vid << ")";
+    return os.str();
+  }
+  return vid;
+}
+
+bool CodeGenTileLangPPU::IsGlobalBuffer(const Buffer &buffer) const {
+  const VarNode *buffer_var = buffer->data.get();
+  std::string scope;
+  if (alloc_storage_scope_.count(buffer_var)) {
+    scope = alloc_storage_scope_.at(buffer_var);
+  }
+  if (scope.empty()) {
+    scope = GetPtrStorageScope(buffer->data);
+  }
+  return scope == "global";
+}
+
+tvm::tl::ppu::LoadCachePolicy
+CodeGenTileLangPPU::GetActiveLoadCachePolicy(const Var &buffer_var) const {
+  auto it = load_cache_policy_.find(buffer_var);
+  if (it != load_cache_policy_.end()) {
+    return it->second;
+  }
+  return tvm::tl::ppu::LoadCachePolicy::kNone;
+}
+
+tvm::tl::ppu::StoreCachePolicy
+CodeGenTileLangPPU::GetActiveStoreCachePolicy(const Var &buffer_var) const {
+  auto it = store_cache_policy_.find(buffer_var);
+  if (it != store_cache_policy_.end()) {
+    return it->second;
+  }
+  return tvm::tl::ppu::StoreCachePolicy::kNone;
+}
+
 std::string CodeGenTileLangPPU::GetVecLoad(DataType t, const BufferNode *buffer,
                                            PrimExpr base) {
   const VarNode *buffer_var = buffer->data.get();
@@ -2182,6 +2319,41 @@ std::string CodeGenTileLangPPU::GetVecLoad(DataType t, const BufferNode *buffer,
   }
   if (scope.empty()) {
     scope = GetPtrStorageScope(buffer->data);
+  }
+
+  if (scope == "global") {
+    auto policy = GetActiveLoadCachePolicy(buffer->data);
+    if (policy != tvm::tl::ppu::LoadCachePolicy::kNone) {
+      ICHECK(tvm::tl::ppu::IsSupportedPPUCachedElemDType(buffer->dtype))
+          << "Unsupported cached vector load element dtype: " << buffer->dtype;
+      ICHECK(IsSupportedCachedAccessBytes(t))
+          << "Unsupported cached vector load type: " << t;
+      int64_t access_bytes = static_cast<int64_t>(t.bits()) * t.lanes() / 8;
+      if (!tvm::tl::ppu::CanProvePPUCachedVectorAligned(
+              GetRef<Buffer>(buffer), base, access_bytes, GetAnalyzer())) {
+        std::string base_ptr =
+            this->GetBufferBasePtr(buffer->dtype, buffer, /*is_const=*/true);
+        std::ostringstream os;
+        os << "tl::load_global_cached_tail<"
+           << tvm::tl::ppu::LoadCachePolicyCppEnum(policy) << ", ";
+        PrintType(t, os);
+        os << ", ";
+        PrintType(buffer->dtype, os);
+        os << ">(" << base_ptr << ", static_cast<int64_t>("
+           << this->PrintExpr(base) << "), static_cast<int64_t>(0), "
+           << "static_cast<int64_t>(" << t.lanes() / buffer->dtype.lanes()
+           << "), ";
+        this->PrintExpr(make_zero(buffer->dtype), os);
+        os << ")";
+        return os.str();
+      }
+      auto buffer_ref = this->GetBufferRef(t, buffer, base);
+      std::ostringstream os;
+      os << "tl::load_global_cached<"
+         << tvm::tl::ppu::LoadCachePolicyCppEnum(policy) << ">(&(" << buffer_ref
+         << "))";
+      return os.str();
+    }
   }
 
   if (scope != "global" || t.bits() * t.lanes() <= 128) {
@@ -2205,6 +2377,39 @@ void CodeGenTileLangPPU::PrintVecStore(const BufferNode *buffer, DataType t,
   }
   if (scope.empty()) {
     scope = GetPtrStorageScope(buffer->data);
+  }
+
+  if (scope == "global") {
+    auto policy = GetActiveStoreCachePolicy(buffer->data);
+    if (policy != tvm::tl::ppu::StoreCachePolicy::kNone) {
+      ICHECK(tvm::tl::ppu::IsSupportedPPUCachedElemDType(buffer->dtype))
+          << "Unsupported cached vector store element dtype: " << buffer->dtype;
+      ICHECK(IsSupportedCachedAccessBytes(t))
+          << "Unsupported cached vector store type: " << t;
+      int64_t access_bytes = static_cast<int64_t>(t.bits()) * t.lanes() / 8;
+      if (!tvm::tl::ppu::CanProvePPUCachedVectorAligned(
+              GetRef<Buffer>(buffer), base, access_bytes, GetAnalyzer())) {
+        std::string base_ptr =
+            this->GetBufferBasePtr(buffer->dtype, buffer, /*is_const=*/false);
+        this->PrintIndent();
+        this->stream << "tl::store_global_cached_tail<"
+                     << tvm::tl::ppu::StoreCachePolicyCppEnum(policy) << ", ";
+        PrintType(t, this->stream);
+        this->stream << ", ";
+        PrintType(buffer->dtype, this->stream);
+        this->stream << ">(" << base_ptr << ", " << value
+                     << ", static_cast<int64_t>(" << this->PrintExpr(base)
+                     << "), static_cast<int64_t>(0), static_cast<int64_t>("
+                     << t.lanes() / buffer->dtype.lanes() << "));\n";
+        return;
+      }
+      auto buffer_ref = this->GetBufferRef(t, buffer, base);
+      this->PrintIndent();
+      this->stream << "tl::store_global_cached<"
+                   << tvm::tl::ppu::StoreCachePolicyCppEnum(policy) << ">(&("
+                   << buffer_ref << "), " << value << ");\n";
+      return;
+    }
   }
 
   if (scope != "global" || t.bits() * t.lanes() <= 128) {
@@ -2312,47 +2517,59 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
        << PrintExpr(op->args[1]) << ")";
     return;
   }
-  if (op->op.same_as(builtin::ptx_cp_async())) {
-    // args[0] = dst_access_ptr, args[1] = src_access_ptr, args[2] = bytes,
-    // args[3] = predicate (optional)
-    ICHECK(op->args.size() == 3 || op->args.size() == 4)
-        << "ptx_cp_async expects 3 or 4 arguments (dst_access_ptr, "
-           "src_access_ptr, bytes, [predicate])";
-
-    std::string dst = this->PrintExpr(op->args[0]);
-    std::string src = this->PrintExpr(op->args[1]);
-    std::string size = this->PrintExpr(op->args[2]);
-
-    this->PrintIndent();
-    if (op->args.size() == 3) {
-      // Non-predicated version
-      this->stream << "tl::cp_async_gs<" << size << ">(" << dst << ", " << src
-                   << ");\n";
+  if (op->op.same_as(builtin::ptx_cp_async()) ||
+      op->op.same_as(tl::ptx_cp_async())) {
+    std::string size;
+    std::optional<int64_t> const_bytes;
+    if (op->op.same_as(builtin::ptx_cp_async())) {
+      // args[0] = dst_access_ptr, args[1] = src_access_ptr, args[2] = bytes,
+      // args[3] = predicate (optional)
+      ICHECK(op->args.size() == 3 || op->args.size() == 4)
+          << "ptx_cp_async expects 3 or 4 arguments (dst_access_ptr, "
+             "src_access_ptr, bytes, [predicate])";
+      size = this->PrintExpr(op->args[2]);
+      if (const auto *bytes_imm = op->args[2].as<IntImmNode>()) {
+        const_bytes = bytes_imm->value;
+      }
     } else {
-      // Predicated version
-      std::string condition = this->PrintExpr(op->args[3]);
-      this->stream << "tl::cp_async_gs_conditional<" << size << ">(" << dst
-                   << ", " << src << ", " << condition << ");\n";
+      // TileLang version: args[0] = dst_access_ptr, args[1] = src_access_ptr,
+      // args[2] = num_elems, args[3] = predicate (optional)
+      int total_bytes = GetTileLangCPAsyncTransferBytes(op);
+      size = std::to_string(total_bytes);
+      const_bytes = total_bytes;
     }
-  } else if (op->op.same_as(tl::ptx_cp_async())) {
-    // TileLang version: args[0] = dst_access_ptr, args[1] = src_access_ptr,
-    // args[2] = num_elems, args[3] = predicate (optional)
-    int total_bytes = GetTileLangCPAsyncTransferBytes(op);
 
     std::string dst = this->PrintExpr(op->args[0]);
     std::string src = this->PrintExpr(op->args[1]);
-    std::string size = std::to_string(total_bytes);
+    std::string cp_policy_suffix;
+    if (Optional<Var> src_var = ExtractAccessPtrVar(op->args[1])) {
+      auto cp_policy = GetActiveLoadCachePolicy(src_var.value());
+      if (cp_policy != tvm::tl::ppu::LoadCachePolicy::kNone) {
+        ICHECK(tvm::tl::ppu::IsCPAsyncSupportedLoadCachePolicy(cp_policy))
+            << "ptx_cp_async only supports load_cache_policy \"ca\" or \"cg\", "
+               "got \""
+            << tvm::tl::ppu::LoadCachePolicyName(cp_policy) << "\"";
+        if (cp_policy == tvm::tl::ppu::LoadCachePolicy::kCG) {
+          ICHECK(const_bytes.has_value() && *const_bytes == 16)
+              << "ptx_cp_async with load_cache_policy=\"cg\" requires 16-byte "
+                 "transfers, got "
+              << size;
+        }
+        cp_policy_suffix =
+            std::string(", ") + tvm::tl::ppu::LoadCachePolicyCppEnum(cp_policy);
+      }
+    }
 
     this->PrintIndent();
     if (op->args.size() == 3) {
       // Non-predicated version
-      this->stream << "tl::cp_async_gs<" << size << ">(" << dst << ", " << src
-                   << ");\n";
+      this->stream << "tl::cp_async_gs<" << size << cp_policy_suffix << ">("
+                   << dst << ", " << src << ");\n";
     } else {
       // Predicated version
       std::string condition = this->PrintExpr(op->args[3]);
-      this->stream << "tl::cp_async_gs_conditional<" << size << ">(" << dst
-                   << ", " << src << ", " << condition << ");\n";
+      this->stream << "tl::cp_async_gs_conditional<" << size << cp_policy_suffix
+                   << ">(" << dst << ", " << src << ", " << condition << ");\n";
     }
   } else if (op->op.same_as(builtin::ptx_commit_group())) {
     print_extern_call_stmt("tl::cp_async_commit");
@@ -2441,7 +2658,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     PrimExpr cube_c_expr = analyzer.Simplify(op->args[4]);
     PrimExpr cube_w_expr = analyzer.Simplify(op->args[5]);
     PrimExpr swzl_mode_expr = analyzer.Simplify(op->args[9]);
-    PrimExpr is_swizzle_expr = op->args.size() == 11U
+    PrimExpr is_swizzle_expr = op->args.size() >= 11U
                                    ? analyzer.Simplify(op->args[10])
                                    : IntImm(DataType::Int(32), 1);
     const int64_t *cube_c = as_const_int(cube_c_expr);
@@ -2476,13 +2693,59 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
           << *swzl_mode;
     }
 
+    int64_t default_prefetch_bytes = (*is_swizzle != 0) ? 128 : 0;
+    int64_t prefetch_bytes = default_prefetch_bytes;
+    bool has_explicit_prefetch = false;
+    if (auto pref_val = op->annotations.Get(tvm::tl::ppu::kAiuPrefetchAttr)) {
+      const auto *prefetch = pref_val->as<IntImmNode>();
+      ICHECK(prefetch != nullptr)
+          << "ppu_aiu_load aiu_prefetch annotation must be a compile-time "
+             "integer";
+      prefetch_bytes = prefetch->value;
+      has_explicit_prefetch = true;
+    }
+    ICHECK(tvm::tl::ppu::IsValidAiuPrefetchBytes(prefetch_bytes))
+        << "ppu_aiu_load prefetch_bytes must be 0, 64, 128, or 256, got "
+        << prefetch_bytes;
+
+    tvm::tl::ppu::AiuCacheOp cache_op = tvm::tl::ppu::AiuCacheOp::kNone;
+    auto cache_val = op->annotations.Get(tvm::tl::ppu::kAiuCacheOpAttr);
+    if (!cache_val) {
+      cache_val = op->annotations.Get(tvm::tl::ppu::kLoadCachePolicyAttr);
+    }
+    if (cache_val) {
+      auto cache_str =
+          tvm::tl::ppu::TryExtractStringAnnotation(cache_val.value());
+      ICHECK(cache_str.has_value())
+          << "ppu_aiu_load cache_op annotation must be a compile-time string";
+      if (!cache_str->empty()) {
+        auto parsed = tvm::tl::ppu::TryParseAiuCacheOp(*cache_str);
+        ICHECK(parsed.has_value())
+            << "ppu_aiu_load cache_op must be \"cg\", \"rt\", \"cs\", \"bl\", "
+               "or \"ba\", got \""
+            << *cache_str << "\"";
+        cache_op = *parsed;
+      }
+    }
+
     std::vector<std::string> args;
     for (int index = 0; index < 10; ++index) {
       args.push_back(this->PrintExpr(op->args[index]));
     }
+    const char *prefetch_enum = "tl::AiuPrefetch::kLLC128B";
+    if (prefetch_bytes == 0) {
+      prefetch_enum = "tl::AiuPrefetch::kNone";
+    } else if (prefetch_bytes == 64) {
+      prefetch_enum = "tl::AiuPrefetch::kLLC64B";
+    } else if (prefetch_bytes == 256) {
+      prefetch_enum = "tl::AiuPrefetch::kLLC256B";
+    }
     this->PrintIndent();
     this->stream << "tl::aiu_load";
-    if (*is_swizzle == 0) {
+    if (cache_op != tvm::tl::ppu::AiuCacheOp::kNone) {
+      this->stream << "<" << (*is_swizzle ? "true" : "false") << ", "
+                   << tvm::tl::ppu::AiuCacheOpCppEnum(cache_op) << ">";
+    } else if (*is_swizzle == 0) {
       this->stream << "<false>";
     }
     this->stream << "(";
@@ -2491,6 +2754,9 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
         this->stream << ", ";
       }
       this->stream << args[i];
+    }
+    if (has_explicit_prefetch) {
+      this->stream << ", " << prefetch_enum;
     }
     this->stream << ");\n";
   } else if (op->op.same_as(tl::tma_store()) ||
@@ -3133,6 +3399,170 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // Emit __ldg(&buffer_ref)
     auto buffer_ref = this->GetBufferRef(op->dtype, buffer, base);
     os << "__ldg(&(" << buffer_ref << "))";
+  } else if (op->op.same_as(tvm::tl::ppu::__ldg()) ||
+             op->op.same_as(tvm::tl::ppu::__ldcv()) ||
+             op->op.same_as(tvm::tl::ppu::__ldcg()) ||
+             op->op.same_as(tvm::tl::ppu::__ldcs()) ||
+             op->op.same_as(tvm::tl::ppu::__ldca())) {
+    ICHECK(!op->args.empty())
+        << "PPU cached load intrinsic expects a BufferLoad or pointer "
+           "argument.";
+    ICHECK(tvm::tl::ppu::IsSupportedPPUCachedAccessBytes(op->dtype))
+        << "PPU cached load intrinsic supports byte-addressable non-bool "
+           "1/2/4/8/16/32-byte dtypes, got "
+        << op->dtype;
+    const char *policy_cpp = "tl::LoadCachePolicy::kCV";
+    if (op->op.same_as(tvm::tl::ppu::__ldg())) {
+      policy_cpp = "tl::LoadCachePolicy::kCR";
+    } else if (op->op.same_as(tvm::tl::ppu::__ldcg())) {
+      policy_cpp = "tl::LoadCachePolicy::kCG";
+    } else if (op->op.same_as(tvm::tl::ppu::__ldcs())) {
+      policy_cpp = "tl::LoadCachePolicy::kCS";
+    } else if (op->op.same_as(tvm::tl::ppu::__ldca())) {
+      policy_cpp = "tl::LoadCachePolicy::kCA";
+    }
+    if (op->args.size() == 4U) {
+      if (auto pol_val =
+              op->annotations.Get(tvm::tl::ppu::kLoadCachePolicyAttr)) {
+        auto pol_str =
+            tvm::tl::ppu::TryExtractStringAnnotation(pol_val.value());
+        ICHECK(pol_str.has_value())
+            << "PPU cached tail load policy annotation must be a string.";
+        auto parsed = tvm::tl::ppu::TryParseLoadCachePolicy(*pol_str);
+        ICHECK(parsed.has_value())
+            << "Unsupported PPU cached tail load policy: " << *pol_str;
+        policy_cpp = tvm::tl::ppu::LoadCachePolicyCppEnum(*parsed);
+      }
+      const auto *bl = op->args[0].as<BufferLoadNode>();
+      ICHECK(bl != nullptr && bl->indices.size() == 1)
+          << "PPU cached tail load intrinsic expects a flattened 1D "
+             "BufferLoad.";
+      const BufferNode *buffer = bl->buffer.get();
+      ICHECK(tvm::tl::ppu::IsSupportedPPUCachedElemDType(buffer->dtype))
+          << "PPU cached load intrinsic does not support sub-byte or bool "
+             "element dtype, got "
+          << buffer->dtype;
+      PrimExpr index = bl->indices[0];
+      int elem_lanes = buffer->dtype.lanes();
+      arith::PVar<PrimExpr> base;
+      int ramp_lanes = op->dtype.lanes() / elem_lanes;
+      ICHECK(op->dtype.lanes() % elem_lanes == 0 &&
+             arith::ramp(base, 1, ramp_lanes).Match(index))
+          << "Vectorized PPU cached tail load requires unit-stride contiguous "
+             "access, got index "
+          << index;
+      std::string base_ptr =
+          this->GetBufferBasePtr(buffer->dtype, buffer, /*is_const=*/true);
+      os << "tl::load_global_cached_tail<" << policy_cpp << ", ";
+      PrintType(op->dtype, os);
+      os << ", ";
+      PrintType(buffer->dtype, os);
+      os << ">(" << base_ptr << ", static_cast<int64_t>(";
+      this->PrintExpr(base.Eval(), os);
+      os << "), static_cast<int64_t>(";
+      this->PrintExpr(op->args[1], os);
+      os << "), static_cast<int64_t>(";
+      this->PrintExpr(op->args[2], os);
+      os << "), ";
+      this->PrintExpr(op->args[3], os);
+      os << ")";
+    } else {
+      os << "tl::load_global_cached<" << policy_cpp << ">(";
+      if (const auto *bl = op->args[0].as<BufferLoadNode>()) {
+        const BufferNode *buffer = bl->buffer.get();
+        ICHECK_EQ(bl->indices.size(), 1)
+            << "PPU cached load intrinsic expects a flattened 1D BufferLoad.";
+        ICHECK(tvm::tl::ppu::IsSupportedPPUCachedElemDType(buffer->dtype))
+            << "PPU cached load intrinsic does not support sub-byte or bool "
+               "element dtype, got "
+            << buffer->dtype;
+        PrimExpr index = bl->indices[0];
+        int elem_lanes = buffer->dtype.lanes();
+        if (op->dtype.lanes() > elem_lanes) {
+          arith::PVar<PrimExpr> base;
+          int ramp_lanes = op->dtype.lanes() / elem_lanes;
+          ICHECK(op->dtype.lanes() % elem_lanes == 0 &&
+                 arith::ramp(base, 1, ramp_lanes).Match(index))
+              << "Vectorized PPU cached load intrinsic requires unit-stride "
+                 "contiguous access, got index "
+              << index;
+          index = base.Eval();
+        }
+        auto buffer_ref = this->GetBufferRef(op->dtype, buffer, index);
+        os << "&(" << buffer_ref << ")";
+      } else {
+        os << "reinterpret_cast<const ";
+        PrintType(op->dtype, os);
+        os << "*>(";
+        this->PrintExpr(op->args[0], os);
+        os << ")";
+      }
+      os << ")";
+    }
+  } else if (op->op.same_as(tvm::tl::ppu::__stwt()) ||
+             op->op.same_as(tvm::tl::ppu::__stcg()) ||
+             op->op.same_as(tvm::tl::ppu::__stcs()) ||
+             op->op.same_as(tvm::tl::ppu::__stwb())) {
+    ICHECK(op->args.size() == 2U || op->args.size() == 6U)
+        << "PPU cached store intrinsic expects (dst_ptr, value) or "
+           "(base_ptr, value, flat_offset, base_idx, dim_extent, elem_dtype) "
+           "arguments.";
+    DataType val_dtype = op->args[1].dtype();
+    ICHECK(tvm::tl::ppu::IsSupportedPPUCachedAccessBytes(val_dtype))
+        << "PPU cached store intrinsic supports byte-addressable non-bool "
+           "1/2/4/8/16/32-byte values, got "
+        << val_dtype;
+    const char *policy_cpp = "tl::StoreCachePolicy::kWT";
+    if (op->op.same_as(tvm::tl::ppu::__stcg())) {
+      policy_cpp = "tl::StoreCachePolicy::kCG";
+    } else if (op->op.same_as(tvm::tl::ppu::__stcs())) {
+      policy_cpp = "tl::StoreCachePolicy::kCS";
+    } else if (op->op.same_as(tvm::tl::ppu::__stwb())) {
+      policy_cpp = "tl::StoreCachePolicy::kWB";
+    }
+    if (op->args.size() == 6U) {
+      DataType elem_dtype = op->args[5].dtype();
+      ICHECK(tvm::tl::ppu::IsSupportedPPUCachedElemDType(elem_dtype))
+          << "PPU cached tail store intrinsic does not support sub-byte or "
+             "bool element dtype, got "
+          << elem_dtype;
+      os << "tl::store_global_cached_tail<" << policy_cpp << ", ";
+      PrintType(val_dtype, os);
+      os << ", ";
+      PrintType(elem_dtype, os);
+      os << ">(";
+      if (const auto *addr = op->args[0].as<CallNode>();
+          addr != nullptr && addr->op.same_as(builtin::address_of()) &&
+          addr->args.size() == 1U) {
+        if (const auto *bl = addr->args[0].as<BufferLoadNode>();
+            bl != nullptr && bl->indices.size() == 1U &&
+            is_zero(bl->indices[0])) {
+          os << this->GetBufferBasePtr(bl->buffer->dtype, bl->buffer.get(),
+                                       /*is_const=*/false);
+        } else {
+          this->PrintExpr(op->args[0], os);
+        }
+      } else {
+        this->PrintExpr(op->args[0], os);
+      }
+      os << ", ";
+      this->PrintExpr(op->args[1], os);
+      os << ", static_cast<int64_t>(";
+      this->PrintExpr(op->args[2], os);
+      os << "), static_cast<int64_t>(";
+      this->PrintExpr(op->args[3], os);
+      os << "), static_cast<int64_t>(";
+      this->PrintExpr(op->args[4], os);
+      os << "))";
+    } else {
+      os << "tl::store_global_cached<" << policy_cpp << ", ";
+      PrintType(val_dtype, os);
+      os << ">(";
+      this->PrintExpr(op->args[0], os);
+      os << ", ";
+      this->PrintExpr(op->args[1], os);
+      os << ")";
+    }
   } else if (op->op.same_as(tl::__ffs())) {
     ICHECK_EQ(op->args.size(), 1U) << "T.__ffs expects one argument.";
     DataType arg_dtype = op->args[0].dtype();
@@ -3158,13 +3588,14 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // Explicit 32-bit global memory load: load_global_32(ptr) or
     // load_global_32_conditional(ptr, pred)
     ICHECK(!op->args.empty()) << "T.ldg32 expects a pointer argument.";
+    std::string policy_tmpl = ParseLoadPolicyTemplateArg(op);
     if (op->args.size() > 1) {
-      os << "tl::load_global_32_conditional(";
+      os << "tl::load_global_32_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
     } else {
-      os << "tl::load_global_32(";
+      os << "tl::load_global_32" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
     }
     os << ")";
@@ -3172,13 +3603,14 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // Explicit 64-bit global memory load: load_global_64(ptr) or
     // load_global_64_conditional(ptr, pred)
     ICHECK(!op->args.empty()) << "T.ldg64 expects a pointer argument.";
+    std::string policy_tmpl = ParseLoadPolicyTemplateArg(op);
     if (op->args.size() > 1) {
-      os << "tl::load_global_64_conditional(";
+      os << "tl::load_global_64_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
     } else {
-      os << "tl::load_global_64(";
+      os << "tl::load_global_64" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
     }
     os << ")";
@@ -3186,13 +3618,14 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // Explicit 128-bit global memory load: load_global_128(ptr) or
     // load_global_128_conditional(ptr, pred)
     ICHECK(!op->args.empty()) << "T.ldg128 expects a pointer argument.";
+    std::string policy_tmpl = ParseLoadPolicyTemplateArg(op);
     if (op->args.size() > 1) {
-      os << "tl::load_global_128_conditional(";
+      os << "tl::load_global_128_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
     } else {
-      os << "tl::load_global_128(";
+      os << "tl::load_global_128" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
     }
     os << ")";
@@ -3200,14 +3633,17 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // Explicit 256-bit global memory load: load_global_256(ptr) or
     // load_global_256_conditional(ptr, pred)
     ICHECK(!op->args.empty()) << "T.ldg256 expects a pointer argument.";
+    std::string policy_tmpl = ParseLoadPolicyTemplateArg(op);
     if (op->args.size() > 1) {
-      os << "tl::load_global_256_conditional(";
+      os << "tl::load_global_256_conditional" << policy_tmpl
+         << "((const ulonglong4*)(";
       this->PrintExpr(op->args[0], os);
-      os << ", ";
+      os << "), ";
       this->PrintExpr(op->args[1], os);
     } else {
-      os << "tl::load_global_256(";
+      os << "tl::load_global_256" << policy_tmpl << "((const ulonglong4*)(";
       this->PrintExpr(op->args[0], os);
+      os << ")";
     }
     os << ")";
   } else if (op->op.same_as(tl::stg32())) {
@@ -3215,15 +3651,16 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // store_global_32_conditional(ptr, value, pred)
     ICHECK(op->args.size() >= 2)
         << "T.stg32 expects pointer and value arguments.";
+    std::string policy_tmpl = ParseStorePolicyTemplateArg(op);
     if (op->args.size() > 2) {
-      os << "tl::store_global_32_conditional(";
+      os << "tl::store_global_32_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
       os << ", ";
       this->PrintExpr(op->args[2], os);
     } else {
-      os << "tl::store_global_32(";
+      os << "tl::store_global_32" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
@@ -3279,15 +3716,16 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // store_global_64_conditional(ptr, value, pred)
     ICHECK(op->args.size() >= 2)
         << "T.stg64 expects pointer and value arguments.";
+    std::string policy_tmpl = ParseStorePolicyTemplateArg(op);
     if (op->args.size() > 2) {
-      os << "tl::store_global_64_conditional(";
+      os << "tl::store_global_64_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
       os << ", ";
       this->PrintExpr(op->args[2], os);
     } else {
-      os << "tl::store_global_64(";
+      os << "tl::store_global_64" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
@@ -3298,15 +3736,16 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // store_global_128_conditional(ptr, value, pred)
     ICHECK(op->args.size() >= 2)
         << "T.stg128 expects pointer and value arguments.";
+    std::string policy_tmpl = ParseStorePolicyTemplateArg(op);
     if (op->args.size() > 2) {
-      os << "tl::store_global_128_conditional(";
+      os << "tl::store_global_128_conditional" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
       os << ", ";
       this->PrintExpr(op->args[2], os);
     } else {
-      os << "tl::store_global_128(";
+      os << "tl::store_global_128" << policy_tmpl << "(";
       this->PrintExpr(op->args[0], os);
       os << ", ";
       this->PrintExpr(op->args[1], os);
@@ -3317,17 +3756,19 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     // store_global_256_conditional(ptr, value, pred)
     ICHECK(op->args.size() >= 2)
         << "T.stg256 expects pointer and value arguments.";
+    std::string policy_tmpl = ParseStorePolicyTemplateArg(op);
     if (op->args.size() > 2) {
-      os << "tl::store_global_256_conditional(";
+      os << "tl::store_global_256_conditional" << policy_tmpl
+         << "((ulonglong4*)(";
       this->PrintExpr(op->args[0], os);
-      os << ", ";
+      os << "), ";
       this->PrintExpr(op->args[1], os);
       os << ", ";
       this->PrintExpr(op->args[2], os);
     } else {
-      os << "tl::store_global_256(";
+      os << "tl::store_global_256" << policy_tmpl << "((ulonglong4*)(";
       this->PrintExpr(op->args[0], os);
-      os << ", ";
+      os << "), ";
       this->PrintExpr(op->args[1], os);
     }
     os << ")";
@@ -3986,7 +4427,38 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
 }
 
 void CodeGenTileLangPPU::VisitStmt_(const AttrStmtNode *op) {
-  if (op->attr_key == tl::attr::kLexicalAllocScope) {
+  auto visit_scoped_policy = [&](auto &policy_map, auto parse_fn,
+                                 const char *policy_kind, auto none_val) {
+    auto var_opt = op->node.as<Var>();
+    const auto *str = op->value.as<StringImmNode>();
+    ICHECK(var_opt.has_value() && str != nullptr)
+        << op->attr_key << " expects (Var, StringImm)";
+    Var var = var_opt.value();
+    auto parsed = parse_fn(str->value);
+    ICHECK(parsed.has_value())
+        << "Unsupported " << policy_kind << ": \"" << str->value << "\"";
+    auto prev_it = policy_map.find(var);
+    bool had_prev = (prev_it != policy_map.end());
+    auto prev_policy = had_prev ? prev_it->second : none_val;
+    policy_map[var] = *parsed;
+    this->PrintStmt(op->body);
+    if (had_prev) {
+      policy_map[var] = prev_policy;
+    } else {
+      policy_map.erase(var);
+    }
+  };
+  if (op->attr_key == tvm::tl::ppu::kAttrLoadCachePolicy) {
+    visit_scoped_policy(
+        load_cache_policy_, tvm::tl::ppu::TryParseLoadCachePolicy,
+        "load_cache_policy", tvm::tl::ppu::LoadCachePolicy::kNone);
+    return;
+  } else if (op->attr_key == tvm::tl::ppu::kAttrStoreCachePolicy) {
+    visit_scoped_policy(
+        store_cache_policy_, tvm::tl::ppu::TryParseStoreCachePolicy,
+        "store_cache_policy", tvm::tl::ppu::StoreCachePolicy::kNone);
+    return;
+  } else if (op->attr_key == tl::attr::kLexicalAllocScope) {
     PrintIndent();
     stream << "{\n";
     int scope = BeginScope();
@@ -4036,6 +4508,19 @@ void CodeGenTileLangPPU::VisitStmt_(const AttrStmtNode *op) {
     }
     this->VisitStmt(op->body);
     return;
+  } else if (op->attr_key == tirx::attr::tilelang_assume) {
+    With<arith::ConstraintContext> ctx(
+        GetAnalyzer(), Downcast<PrimExpr>(op->node), /*is_assume=*/true);
+    this->PrintStmt(op->body);
+    return;
+  } else if (op->attr_key == tirx::attr::thread_extent ||
+             op->attr_key == s_tir::attr::virtual_thread) {
+    if (const auto *iv = op->node.as<IterVarNode>()) {
+      GetAnalyzer()->Bind(
+          iv->var,
+          Range::FromMinExtent(make_zero(op->value.dtype()), op->value),
+          /*allow_override=*/true);
+    }
   } else if (op->attr_key == "pragma_unroll_factor") {
     const IntImmNode *factor = op->value.as<IntImmNode>();
     ICHECK(factor);
@@ -4043,6 +4528,53 @@ void CodeGenTileLangPPU::VisitStmt_(const AttrStmtNode *op) {
   }
 
   CodeGenC::VisitStmt_(op);
+}
+
+void CodeGenTileLangPPU::VisitStmt_(const IfThenElseNode *op) {
+  std::string cond = PrintExpr(op->condition);
+  PrintIndent();
+  if (!cond.empty() && cond.front() == '(' && cond.back() == ')') {
+    stream << "if " << cond << " {\n";
+  } else {
+    stream << "if (" << cond << ") {\n";
+  }
+  PrimExpr real_cond = tvm::tl::ppu::UnwrapLikely(op->condition);
+  bool is_bool_cond = real_cond.dtype().is_bool();
+  {
+    int then_scope = BeginScope();
+    if (is_bool_cond) {
+      With<arith::ConstraintContext> ctx(GetAnalyzer(), real_cond);
+      PrintStmt(op->then_case);
+    } else {
+      PrintStmt(op->then_case);
+    }
+    this->EndScope(then_scope);
+  }
+  if (op->else_case) {
+    PrintIndent();
+    stream << "} else {\n";
+    int else_scope = BeginScope();
+    if (is_bool_cond) {
+      PrimExpr not_cond = GetAnalyzer()->rewrite_simplify(tirx::Not(real_cond));
+      With<arith::ConstraintContext> ctx(GetAnalyzer(), not_cond);
+      PrintStmt(op->else_case.value());
+    } else {
+      PrintStmt(op->else_case.value());
+    }
+    this->EndScope(else_scope);
+  }
+  PrintIndent();
+  stream << "}\n";
+}
+
+void CodeGenTileLangPPU::VisitStmt_(const BindNode *op) {
+  BindPureScalarInt(GetAnalyzer(), op->var, op->value);
+  CodeGenC::VisitStmt_(op);
+}
+
+void CodeGenTileLangPPU::VisitExpr_(const LetNode *op, std::ostream &os) {
+  BindPureScalarInt(GetAnalyzer(), op->var, op->value);
+  CodeGenC::VisitExpr_(op, os);
 }
 
 void CodeGenTileLangPPU::VisitStmt_(const AllocBufferNode *op) {
@@ -4217,6 +4749,15 @@ void CodeGenTileLangPPU::VisitExpr_(const BufferLoadNode *op,
   PrimExpr index = op->indices[0];
   Var buffer_var = op->buffer->data;
   DataType element_dtype = op->buffer->dtype;
+  const auto active_load_policy = IsGlobalBuffer(op->buffer)
+                                      ? GetActiveLoadCachePolicy(buffer_var)
+                                      : tvm::tl::ppu::LoadCachePolicy::kNone;
+  if (active_load_policy != tvm::tl::ppu::LoadCachePolicy::kNone) {
+    CheckActivePolicyElemDType(
+        element_dtype, value_dtype,
+        tvm::tl::ppu::LoadCachePolicyName(active_load_policy),
+        /*is_store=*/false);
+  }
 
   if ((element_dtype == DataType::Int(4) ||
        element_dtype == DataType::UInt(4)) &&
@@ -4254,6 +4795,12 @@ void CodeGenTileLangPPU::VisitExpr_(const BufferLoadNode *op,
       os << "tl_fp4_packed_load((fp4_e2_2_t*)" << vid << ", " << idx_str << ")";
     } else {
       std::string ref = GetBufferRef(op->dtype, op->buffer.get(), index);
+      if (active_load_policy != tvm::tl::ppu::LoadCachePolicy::kNone &&
+          IsSupportedCachedAccessBytes(op->dtype)) {
+        ref = std::string("tl::load_global_cached<") +
+              tvm::tl::ppu::LoadCachePolicyCppEnum(active_load_policy) +
+              ">(&(" + ref + "))";
+      }
       HandleVolatileLoads(ref, op, os);
     }
   } else {
@@ -4264,12 +4811,10 @@ void CodeGenTileLangPPU::VisitExpr_(const BufferLoadNode *op,
       const RampNode *ramp = index.as<RampNode>();
       ICHECK(ramp);
       can_vector_load = true;
-      // arith::ModularSet me = arith::Analyzer().modular_set(ramp->base);
-      // The condition: {k * coeff + base} divisible by the alignment for any k
-      // if (me->coeff % op->dtype.lanes() == 0 && me->base % op->dtype.lanes()
-      // == 0) {
-      //   can_vector_load = true;
-      // }
+      if (active_load_policy != tvm::tl::ppu::LoadCachePolicy::kNone &&
+          !IsSupportedCachedAccessBytes(op->dtype)) {
+        can_vector_load = false;
+      }
     }
 
     if (can_vector_load) {
@@ -4298,6 +4843,15 @@ void CodeGenTileLangPPU::VisitExpr_(const BufferLoadNode *op,
         value_temp << '[';
         PrintVecElemLoad(sindex, index.dtype(), i, value_temp);
         value_temp << ']';
+        if (active_load_policy != tvm::tl::ppu::LoadCachePolicy::kNone &&
+            IsSupportedCachedAccessBytes(elem_type)) {
+          std::string lane_ref = value_temp.str();
+          value_temp.str("");
+          value_temp.clear();
+          value_temp << "tl::load_global_cached<"
+                     << tvm::tl::ppu::LoadCachePolicyCppEnum(active_load_policy)
+                     << ">(&(" << lane_ref << "))";
+        }
         PrintVecElemLoadExpr(op->dtype, i, value_temp.str(), svalue_expr);
       }
       os << svalue_expr.str();
@@ -4314,6 +4868,15 @@ void CodeGenTileLangPPU::VisitStmt_(const BufferStoreNode *op) {
   DataType element_dtype = op->buffer->dtype;
   PrimExpr index_expr = op->indices[0];
   Var buffer_var = op->buffer->data;
+  const auto active_store_policy = IsGlobalBuffer(op->buffer)
+                                       ? GetActiveStoreCachePolicy(buffer_var)
+                                       : tvm::tl::ppu::StoreCachePolicy::kNone;
+  if (active_store_policy != tvm::tl::ppu::StoreCachePolicy::kNone) {
+    CheckActivePolicyElemDType(
+        element_dtype, value_dtype,
+        tvm::tl::ppu::StoreCachePolicyName(active_store_policy),
+        /*is_store=*/true);
+  }
 
   if ((element_dtype == DataType::Int(4) ||
        element_dtype == DataType::UInt(4)) &&
@@ -4359,12 +4922,27 @@ void CodeGenTileLangPPU::VisitStmt_(const BufferStoreNode *op) {
       std::string ref =
           this->GetBufferRef(value_dtype, op->buffer.get(), index_expr);
       this->PrintIndent();
-      stream << ref << " = " << value << ";\n";
+      if (active_store_policy != tvm::tl::ppu::StoreCachePolicy::kNone &&
+          IsSupportedCachedAccessBytes(value_dtype)) {
+        stream << "tl::store_global_cached<"
+               << tvm::tl::ppu::StoreCachePolicyCppEnum(active_store_policy)
+               << ", ";
+        PrintType(value_dtype, stream);
+        stream << ">(&(" << ref << "), " << value << ");\n";
+      } else {
+        stream << ref << " = " << value << ";\n";
+      }
     }
   } else {
     arith::PVar<PrimExpr> base;
     int ramp_lanes = value_dtype.lanes() / element_dtype.lanes();
-    if (arith::ramp(base, 1, ramp_lanes).Match(index_expr)) {
+    bool is_unit_stride_ramp =
+        arith::ramp(base, 1, ramp_lanes).Match(index_expr);
+    bool can_vector_store =
+        is_unit_stride_ramp &&
+        (active_store_policy == tvm::tl::ppu::StoreCachePolicy::kNone ||
+         IsSupportedCachedAccessBytes(value_dtype));
+    if (can_vector_store) {
       std::string value = this->PrintExpr(op->value);
       this->PrintVecStore(op->buffer.get(), value_dtype, base.Eval(), value);
     } else {
@@ -4379,24 +4957,37 @@ void CodeGenTileLangPPU::VisitStmt_(const BufferStoreNode *op) {
       for (int i = 0; i < value_dtype.lanes(); ++i) {
         this->PrintIndent();
         DataType elem_type = value_dtype.element_of();
+        std::ostringstream lane_ref;
         if (!HandleTypeMatch(buffer_var.get(), elem_type)) {
-          stream << "((";
+          lane_ref << "((";
           if (buffer_var.get()->dtype.is_handle()) {
             auto it = alloc_storage_scope_.find(buffer_var.get());
             if (it != alloc_storage_scope_.end()) {
-              PrintStorageScope(it->second, stream);
+              PrintStorageScope(it->second, lane_ref);
             }
           }
-          PrintType(elem_type, stream);
-          stream << "*)" << vid << ')';
+          PrintType(elem_type, lane_ref);
+          lane_ref << "*)" << vid << ')';
         } else {
-          stream << vid;
+          lane_ref << vid;
         }
-        stream << '[';
-        PrintVecElemLoad(index, index_expr.dtype(), i, stream);
-        stream << "] = ";
-        PrintVecElemLoad(value, op->value.dtype(), i, stream);
-        stream << ";\n";
+        lane_ref << '[';
+        PrintVecElemLoad(index, index_expr.dtype(), i, lane_ref);
+        lane_ref << ']';
+        if (active_store_policy != tvm::tl::ppu::StoreCachePolicy::kNone &&
+            IsSupportedCachedAccessBytes(elem_type)) {
+          stream << "tl::store_global_cached<"
+                 << tvm::tl::ppu::StoreCachePolicyCppEnum(active_store_policy)
+                 << ", ";
+          PrintType(elem_type, stream);
+          stream << ">(&(" << lane_ref.str() << "), ";
+          PrintVecElemLoad(value, op->value.dtype(), i, stream);
+          stream << ");\n";
+        } else {
+          stream << lane_ref.str() << " = ";
+          PrintVecElemLoad(value, op->value.dtype(), i, stream);
+          stream << ";\n";
+        }
       }
       EndScope(vec_scope);
     }
@@ -5084,6 +5675,9 @@ void CodeGenTileLangPPU::AddFunction(const GlobalVar &gvar, const PrimFunc &f) {
   CodeGenC::DeclareFunction(gvar, f);
   // clear previous generated state.
   this->InitFuncState(f);
+  analyzer_ = std::make_unique<arith::Analyzer>();
+  load_cache_policy_.clear();
+  store_cache_policy_.clear();
   smem_alignment_map_ = f->GetAttr<Map<String, IntImm>>(tl::kSmemAlignmentMap)
                             .value_or(Map<String, IntImm>());
   aiu_smem_alignment_ = 0;
