@@ -53,6 +53,13 @@ class PassConfigKey(str, Enum):
     setting it to ``False`` does not disable the model.
     """
 
+    TL_PPU_LOCALIZE_LANE_INDICES = "tl.ppu_localize_lane_indices"
+    """Rebuild threadIdx.x in serial loops for shared/global addresses. Default: False.
+
+    This can shorten live ranges and reduce spills at the cost of extra
+    address arithmetic. Requires a warp-aligned threadIdx.x extent.
+    """
+
     TL_PPU_ENABLE_N8_COMPAT = "tl.ppu_enable_n8_compat"
     """Enable the PPU layout-inference m16n8 compatibility retry. Default: True
 

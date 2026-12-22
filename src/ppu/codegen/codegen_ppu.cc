@@ -2676,6 +2676,11 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     os << "exp2f(" << PrintExpr(op->args[0]) << ")";
     return;
   }
+  if (op->op.same_as(tl::ppu_read_laneid())) {
+    ICHECK_EQ(op->args.size(), 0U);
+    os << "__ppu_read_laneid()";
+    return;
+  }
   if (op->op.same_as(tl::ppu_to_uniform_b32())) {
     ICHECK_EQ(op->args.size(), 1U);
     os << "__builtin_ppu_to_uniform_b32(" << PrintExpr(op->args[0]) << ")";
