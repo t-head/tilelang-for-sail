@@ -637,6 +637,16 @@ def test_multidimensional_launch_falls_back(threads):
     _assert_fallback(original, transformed)
 
 
+def test_ppu10_without_mbarrier_falls_back_transactionally():
+    target = tvm.target.Target({"kind": "ppu", "arch": "ppu_10"})
+    original, transformed = _apply(
+        _matmul(),
+        config={"tl.disable_aiu_lower": False},
+        target=target,
+    )
+    _assert_fallback(original, transformed)
+
+
 def test_unit_yz_launch_dimensions_remain_supported():
     _, transformed = _apply(
         _matmul(threads=(THREADS, 1, 1)),

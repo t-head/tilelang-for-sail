@@ -857,7 +857,8 @@ tvm::transform::Pass ProducerConsumerWarpSpecialized() {
       return f;
     }
     auto target = f->GetAttr<Target>(tvm::attr::kTarget);
-    if (!target.has_value() || !TargetIsPPU(target.value())) {
+    if (!target.has_value() || !TargetIsPPU(target.value()) ||
+        !TargetPPUHasMBarrier(target.value())) {
       return f;
     }
     int64_t configured_producer_threads =
