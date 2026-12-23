@@ -50,6 +50,13 @@ kernel = tilelang.compile(func, target={"kind": "ppu", "arch": "ppu_15"}, execut
 
 PPU-only layout and pipeline options use `tilelang.ppu.make_ppu_swizzled_layout` and `tilelang.ppu.PassConfigKey`; they are not exported through the common `tilelang.layout` or `tilelang.PassConfigKey` facades.
 
+For kernels with register spills, try
+`pass_configs={tilelang.ppu.PassConfigKey.TL_PPU_LOCALIZE_LANE_INDICES: True}`.
+The pass uses the hardware lane ID to reconstruct `threadIdx.x` inside serial
+loops for global and shared memory addresses. It requires a constant x extent
+divisible by 32. It defaults to off because the extra arithmetic can outweigh
+the savings from shorter register live ranges.
+
 Architecture aliases are normalized centrally:
 
 - PPU 1.0: `ppu_10`, `ppu001`

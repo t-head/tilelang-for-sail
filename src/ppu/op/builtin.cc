@@ -17,6 +17,7 @@ namespace tl {
 
 using namespace tirx;
 
+TVM_REGISTER_PASS_CONFIG_OPTION(kPpuLocalizeLaneIndices, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableAIULower, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzl, Bool);
 TVM_REGISTER_PASS_CONFIG_OPTION(kDisableLdmatSwzlCostModel, Bool);
@@ -49,6 +50,12 @@ TIR_DEFINE_TL_BUILTIN(tix_ldmatrix_swzl)
     .set_num_inputs(6)
     .set_attr<TCallEffectKind>("TCallEffectKind",
                                Integer(CallEffectKind::kOpaque));
+
+// Keep a loop-local read of the lane register through device Simplify.
+TIR_DEFINE_TL_BUILTIN(ppu_read_laneid)
+    .set_num_inputs(0)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState));
 
 TIR_DEFINE_TL_BUILTIN(ppu_to_uniform_b32)
     .set_num_inputs(1)
