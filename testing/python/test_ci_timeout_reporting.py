@@ -95,7 +95,8 @@ def test_write_timeout_xml_has_failure_metadata_and_escaping(tmp_path: Path):
     TEST_RUNNER._write_timeout_xml(TEST_RUNNER.TestConfig("testing/python/test_file.py"), 3, 3.0, str(no_filter_xml))
     no_filter_cases = ET.parse(no_filter_xml).findall(".//testcase")
     assert len(no_filter_cases) == 1
-    assert no_filter_cases[0].get("name") == "timeout"
+    # per-file 会话无 test_filter：name 即文件路径（指认整个会话超时）
+    assert no_filter_cases[0].get("name") == "testing/python/test_file.py"
 
 
 def test_merge_and_report_include_timeout_failure(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

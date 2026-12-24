@@ -48,6 +48,9 @@ class TestConfig:
     file_path: str  # 测试文件路径
     test_filter: str | None = None  # pytest -k 过滤或 ::node_id
     extra_args: list[str] = field(default_factory=list)  # 额外 pytest 参数
+    # 本文件收集到的完整用例段列表（Class::test_x[param] 形态）。用于从
+    # JUnit XML 的短 name 还原完整 node 后缀（类测试的 name 不含类名）。
+    collected_filters: list[str] = field(default_factory=list)
     # collect-only 输出的原始文件段（相对 pytest rootdir，未拼接组前缀）。
     # --deselect 的 nodeid 匹配基于 rootdir 相对形态，与 file_path（拼接了
     # 组前缀，用于 skip JSON 匹配）可能不同：examples/ 自带 pytest.ini 使
@@ -97,16 +100,16 @@ class TestResult:
         if self.returncode == 5:
             return True
         # If XML was parsed and shows all tests are skipped with no real failures
-        if (
+        # （rc!=5 时仅当 XML 完整且全部用例为 skip 才算 skipped；会话中断
+        # 但 XML 不完整的部分 skip 场景不满足本条件，落到 failed ——
+        # 否则行级显示 FAIL 而失败计数与退出码均为 0，形成假绿。）
+        return (
             self.xml_tests > 0
             and self.xml_failures == 0
             and self.xml_errors == 0
             and self.xml_skipped > 0
             and self.xml_skipped == self.xml_tests
-        ):
-            return True
-        # Non-zero return code but XML shows no failures/errors, only skips
-        return self.returncode != 0 and self.xml_tests > 0 and self.xml_failures == 0 and self.xml_errors == 0 and self.xml_skipped > 0
+        )
 
     @property
     def failed(self) -> bool:
@@ -397,6 +400,8 @@ def _group_tests_by_file(collected: list[TestConfig], skip_set: set) -> list[Tes
     n_deselected = 0
     for t in collected:
         cfg = grouped.setdefault(t.file_path, TestConfig(file_path=t.file_path))
+        if t.test_filter:
+            cfg.collected_filters.append(t.test_filter)
         if (t.file_path, t.test_filter) in skip_set:
             # deselect 必须用 collect-only 的原始 nodeid 形态（相对 pytest
             # rootdir）：pytest 对 --deselect 做的是 nodeid 前缀匹配，rootdir
@@ -427,12 +432,13 @@ def scan_cases(test_dir: tuple[str, str]) -> tuple[list[TestConfig], list[Collec
 # ---------------------------------------------------------------------------
 
 
-def _extract_failed_cases(xml_path: str | None) -> list[tuple[str, str]]:
+def _extract_failed_cases(xml_path: str | None, collected_filters: list[str] | None = None) -> list[tuple[str, str]]:
     """从单个会话的 JUnit XML 提取逐用例失败条目。
 
-    返回 [(testcase name, "FAIL"/"ERROR")]，其中 testcase name 为 pytest
-    nodeid 的用例段（含参数化尾部），与 skip JSON 条目的 test_filter
-    布局一致，便于 fail_list 直接转化为 {BOARD}_skip.json 条目。
+    返回 [(node 后缀, "FAIL"/"ERROR")]。类测试的 JUnit name 只含方法名
+    （类名在 classname），需借 collected_filters 反查还原完整后缀
+    （TestClass::test_x[param]），与 skip JSON 条目的 test_filter 布局
+    一致，便于 fail_list 直接转化为 {BOARD}_skip.json 条目。
     """
     if not xml_path or not os.path.exists(xml_path):
         return []
@@ -440,12 +446,23 @@ def _extract_failed_cases(xml_path: str | None) -> list[tuple[str, str]]:
         root = ET.parse(xml_path).getroot()
     except (ET.ParseError, Exception):
         return []
+
+    filters = list(collected_filters or [])
+
+    def _resolve(name: str) -> str:
+        if name in filters:
+            return name
+        for f in filters:
+            if f.endswith("::" + name):
+                return f
+        return name
+
     out: list[tuple[str, str]] = []
     for tc in root.iter("testcase"):
         if tc.find("failure") is not None:
-            out.append((tc.get("name", ""), "FAIL"))
+            out.append((_resolve(tc.get("name", "")), "FAIL"))
         elif tc.find("error") is not None:
-            out.append((tc.get("name", ""), "ERROR"))
+            out.append((_resolve(tc.get("name", "")), "ERROR"))
     return out
 
 
@@ -708,7 +725,7 @@ def _run_python_test(
             result.xml_tests, result.xml_failures, result.xml_errors, result.xml_skipped = counts
             # 逐用例失败条目在此提取（临时 XML 尚存），供 dump_fail_list 展开
             if result.xml_failures > 0 or result.xml_errors > 0:
-                result.failed_node_names = _extract_failed_cases(temp_xml)
+                result.failed_node_names = _extract_failed_cases(temp_xml, result.config.collected_filters)
             if verbose:
                 print(f"  📄 已生成临时 XML: {temp_xml}")
                 print(f"     XML 统计: tests={counts[0]}, failures={counts[1]}, errors={counts[2]}, skipped={counts[3]}")
@@ -927,6 +944,13 @@ def print_summary(results: list[TestResult], output_xml: str) -> None:
         case_total = sum(r.xml_tests for r in results)
         case_fail = sum(r.xml_failures + r.xml_errors for r in results)
         case_skip = sum(r.xml_skipped for r in results)
+        # 无 XML 记录的失败会话（executable-not-found / native crash / 中断）
+        # 行级显示 FAIL 但 xml 计数为 0：为每个这类会话合成 1 条失败计入
+        # 合计，保证行级与合计一致、失败信号不丢失（对齐 per-case 时代
+        # 每个失败子进程至少计 1 的口径）。
+        synth_fail = sum(1 for r in results if r.failed and r.xml_failures + r.xml_errors == 0)
+        case_fail += synth_fail
+        case_total += synth_fail
         case_pass = case_total - case_fail - case_skip
         print(f"  {'-' * 6}{'-' * 8}{'-' * 10}  {'-' * 40}")
         print(
