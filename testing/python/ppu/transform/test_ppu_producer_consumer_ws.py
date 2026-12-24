@@ -447,7 +447,7 @@ def test_asymmetric_pipeline_protocol(producer_kind, producer_threads, consumer_
         _matmul(threads=consumer_threads),
         config={
             "tl.disable_aiu_lower": producer_kind != "aiu",
-            "tl.ppu_ws_producer_threads": producer_threads,
+            tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: producer_threads,
         },
     )
     assertion = _assert_aiu if producer_kind == "aiu" else _assert_cp_async
@@ -461,7 +461,7 @@ def test_asymmetric_rejects_unsupported_consumer_extent(producer_threads):
             _matmul(threads=64),
             config={
                 "tl.disable_aiu_lower": False,
-                "tl.ppu_ws_producer_threads": producer_threads,
+                tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: producer_threads,
             },
         )
 
@@ -473,7 +473,7 @@ def test_invalid_asymmetric_producer_extent(producer_threads):
             _matmul(),
             config={
                 "tl.disable_aiu_lower": False,
-                "tl.ppu_ws_producer_threads": producer_threads,
+                tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: producer_threads,
             },
         )
 
@@ -625,7 +625,7 @@ def test_asymmetric_producer_thread_dependency_falls_back():
         _matmul(producer_pattern="thread_index"),
         config={
             "tl.disable_aiu_lower": False,
-            "tl.ppu_ws_producer_threads": 32,
+            tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 32,
         },
     )
     _assert_fallback(original, transformed)
@@ -688,7 +688,7 @@ def test_asymmetric_thread_count_respects_target_limit(consumer_threads, produce
         _matmul(threads=consumer_threads),
         config={
             "tl.disable_aiu_lower": False,
-            "tl.ppu_ws_producer_threads": producer_threads,
+            tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: producer_threads,
         },
         target=target,
     )

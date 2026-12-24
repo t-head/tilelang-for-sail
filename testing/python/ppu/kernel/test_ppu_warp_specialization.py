@@ -122,7 +122,7 @@ def _compile_gemm_pair(program, prefer_instruction, producer_threads=None):
     common_config = {"tl.disable_aiu_lower": prefer_instruction != "aiu"}
     pass_configs = dict(common_config)
     if producer_threads is not None:
-        pass_configs["tl.ppu_ws_producer_threads"] = producer_threads
+        pass_configs[tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS] = producer_threads
     kernel = tilelang.compile(program, out_idx=[2], target=PPU_TARGET, pass_configs=pass_configs)
     baseline = tilelang.compile(
         program,
@@ -271,8 +271,8 @@ def test_ppu_auto_ws_asymmetric_performance(prefer_instruction, consumer_threads
     variant_configs = {
         "no_ws": {**common_config, "tl.disable_warp_specialized": True},
         "symmetric": common_config,
-        "producer_32": {**common_config, "tl.ppu_ws_producer_threads": 32},
-        "producer_64": {**common_config, "tl.ppu_ws_producer_threads": 64},
+        "producer_32": {**common_config, tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 32},
+        "producer_64": {**common_config, tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 64},
     }
     kernels = {
         name: tilelang.compile(

@@ -83,3 +83,6 @@ class PassConfigKey(StrEnum):
 
     Only effective on PPU0015+ targets.
     """
+
+    TL_PPU_WS_PRODUCER_THREADS = "tl.ppu_ws_producer_threads"
+    """Automatic warp specialization producer threads: 32 or 64; 0 matches consumers (default)."""
