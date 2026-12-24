@@ -32,7 +32,7 @@ def _compile(producer_threads=None, disable_ws=False):
         "tl.disable_warp_specialized": disable_ws,
     }
     if producer_threads is not None:
-        pass_configs["tl.ppu_ws_producer_threads"] = producer_threads
+        pass_configs[tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS] = producer_threads
     return tilelang.compile(
         matmul,
         out_idx=[2],

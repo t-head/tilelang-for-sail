@@ -15,6 +15,18 @@ THREADS = 384
 PPU_TARGET = tvm.target.Target({"kind": "ppu", "arch": "ppu_15"})
 
 
+def test_ws_dialect_exports():
+    from tilelang.cuda import language as cuda_language
+
+    exports = set(T.__all__)
+    shared_ws_exports = {"ws", "WarpSpecialize", "WarpSpecializeFrame"}
+    shared_barrier_exports = {"barrier_arrive", "barrier_wait", "mbarrier_arrive", "mbarrier_wait_parity"}
+    assert shared_ws_exports | shared_barrier_exports <= exports
+    assert {"setmaxnreg", "set_max_nreg"}.isdisjoint(exports)
+    for name in shared_ws_exports:
+        assert getattr(T, name) is getattr(cuda_language, name)
+
+
 def _store_kernel(*groups):
     @T.prim_func
     def main(out: T.Tensor((THREADS,), "int32")):
