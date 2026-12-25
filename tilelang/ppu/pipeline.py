@@ -115,6 +115,9 @@ def PPUPassPipelineBodyPrologue(mod: IRModule, target: Target) -> IRModule:
     mod = tilelang.transform.LegalizeVectorizedLoop()(mod)
     # Add safety checks for memory accesses
     mod = tilelang.transform.LegalizeSafeMemoryAccess()(mod)
+    # @PPU-specific: legalize PPU explicit cached global loads/stores (bounds,
+    # tails, and elem_offset-aware access pointers) without touching common passes.
+    mod = tilelang.ppu.transform.LegalizePPUCachedMemory()(mod)
     # Lower frontend pointer metadata op to standard tvm_access_ptr
     mod = tilelang.transform.LowerAccessPtr()(mod)
     # Simplify again to clean up any duplicated conditions
@@ -169,6 +172,9 @@ def PPUPassPipelineBody(mod: IRModule, target: Target) -> IRModule:
     # as it will flatten index computing
     mod = tilelang.transform.ConfigIndexBitwidth()(mod)
     mod = tirx.transform.Simplify()(mod)
+    # @PPU-specific: ensure PPU cached loads inside vectorized loops satisfy
+    # contiguous hardware access width constraints before shared VectorizeLoop.
+    mod = tilelang.ppu.transform.SanitizePPUCachedVectorizedLoops()(mod)
     mod = tilelang.transform.VectorizeLoop(enable_vectorize=allow_vectorize(pass_ctx=pass_ctx))(mod)
     mod = tilelang.transform.StorageRewrite()(mod)
     mod = tilelang.transform.LoopUnswitching()(mod)

@@ -9,6 +9,7 @@
 
 #include "op/builtin.h"
 #include "op/utils.h"
+#include "ppu/op/cache_policy.h"
 #include "ppu/target_utils.h"
 
 #include <tvm/tirx/transform.h>
@@ -217,6 +218,10 @@ struct CopyFacts {
   bool can_cp_async = false;
   bool can_aiu_load = false;
   bool can_ldsm = false;
+  LoadCachePolicy load_cache_policy = LoadCachePolicy::kNone;
+  StoreCachePolicy store_cache_policy = StoreCachePolicy::kNone;
+  std::optional<int64_t> aiu_prefetch;
+  std::string policy_error;
   std::string async_unavailable_reason;
 };
 
@@ -298,6 +303,80 @@ CopyFacts AnalyzeCopyFacts(const CopyNode &op, const CopyAnalysisContext &ctx) {
   facts.cluster_mask = GetClusterMask(op);
   facts.async_unavailable_reason = MakeAsyncUnavailableReason(op, ctx.target);
 
+  // Validate PPU cache-policy and AIU-prefetch annotations explicitly.
+  // eviction_policy is a CUDA TMA L2 residency hint (also ignored on CUDA
+  // non-TMA paths); validate its annotation type, then ignore it on PPU so
+  // upstream cross-backend kernels compile unmodified and can specify
+  // eviction_policy alongside PPU load_cache_policy/store_cache_policy.
+  if (auto evict = op.annotations.Get(kEvictionPolicyAttr)) {
+    const auto *int_val = evict->as<IntImmNode>();
+    if (int_val == nullptr) {
+      facts.policy_error =
+          "T.copy eviction_policy annotation must be an integer.";
+    }
+  }
+  if (facts.policy_error.empty()) {
+    if (auto val = op.annotations.Get(kLoadCachePolicyAttr)) {
+      auto str = TryExtractStringAnnotation(val.value());
+      if (!str.has_value()) {
+        facts.policy_error =
+            "T.copy load_cache_policy annotation must be a string.";
+      } else if (auto parsed = TryParseLoadCachePolicy(*str)) {
+        facts.load_cache_policy = *parsed;
+        if (!IsGlobalBuffer(op.src)) {
+          std::ostringstream oss;
+          oss << "T.copy load_cache_policy=\"" << *str
+              << "\" requires a global source buffer, got src=" << op.src->name
+              << " (scope=" << op.src.scope() << ").";
+          facts.policy_error = oss.str();
+        }
+      } else {
+        facts.policy_error =
+            "Unsupported T.copy load_cache_policy=\"" + *str +
+            "\". Expected one of: \"ca\", \"cr\", \"cg\", \"rt\", \"cs\", "
+            "\"cv\", \"bl\", \"ba\".";
+      }
+    }
+  }
+  if (facts.policy_error.empty()) {
+    if (auto val = op.annotations.Get(kStoreCachePolicyAttr)) {
+      auto str = TryExtractStringAnnotation(val.value());
+      if (!str.has_value()) {
+        facts.policy_error =
+            "T.copy store_cache_policy annotation must be a string.";
+      } else if (auto parsed = TryParseStoreCachePolicy(*str)) {
+        facts.store_cache_policy = *parsed;
+        if (!IsGlobalBuffer(op.dst)) {
+          std::ostringstream oss;
+          oss << "T.copy store_cache_policy=\"" << *str
+              << "\" requires a global destination buffer, got dst="
+              << op.dst->name << " (scope=" << op.dst.scope() << ").";
+          facts.policy_error = oss.str();
+        }
+      } else {
+        facts.policy_error =
+            "Unsupported T.copy store_cache_policy=\"" + *str +
+            "\". Expected one of: \"wb\", \"cg\", \"wt\", \"cs\", \"bl\", "
+            "\"ba\".";
+      }
+    }
+  }
+  if (facts.policy_error.empty()) {
+    if (auto val = op.annotations.Get(kAiuPrefetchAttr)) {
+      const auto *int_val = val->as<IntImmNode>();
+      if (int_val == nullptr) {
+        facts.policy_error =
+            "T.copy aiu_prefetch annotation must be a compile-time integer.";
+      } else if (!IsValidAiuPrefetchBytes(int_val->value)) {
+        facts.policy_error =
+            "T.copy aiu_prefetch must be 0, 64, 128, or 256, got " +
+            std::to_string(int_val->value) + ".";
+      } else {
+        facts.aiu_prefetch = int_val->value;
+      }
+    }
+  }
+
   if (!facts.target_supported) {
     return facts;
   }
@@ -335,15 +414,53 @@ CopyInstSelection SelectCopyInstForLowering(const CopyNode &op,
     return Unsupported(tma_reason);
   }
 
-  if (facts.explicit_cp_async || facts.no_implicit_async_commit_wait) {
-    // When only pipeline-marked (no_implicit_async_commit_wait) but not
-    // explicitly requested cp_async, AIU should take priority.
-    if (!facts.explicit_cp_async && !facts.pass_context_disables_aiu &&
-        facts.can_aiu_load) {
-      return Supported(CopyInst::kAiuLoad);
+  if (!facts.policy_error.empty()) {
+    return Unsupported(facts.policy_error);
+  }
+
+  const bool has_load_policy =
+      facts.load_cache_policy != LoadCachePolicy::kNone;
+  const bool aiu_supports_load_policy =
+      !has_load_policy ||
+      IsAiuSupportedLoadCachePolicy(facts.load_cache_policy);
+  const bool cp_async_supports_load_policy =
+      !has_load_policy ||
+      IsCPAsyncSupportedLoadCachePolicy(facts.load_cache_policy);
+
+  if (facts.explicit_cp_async) {
+    if (facts.aiu_prefetch.has_value()) {
+      return Unsupported(
+          "T.copy aiu_prefetch is only supported for AIU lowering, not "
+          "T.async_copy.");
+    }
+    if (!cp_async_supports_load_policy) {
+      return Unsupported(
+          std::string("T.async_copy only supports load_cache_policy \"ca\" or "
+                      "\"cg\", got \"") +
+          LoadCachePolicyName(facts.load_cache_policy) + "\".");
     }
     return facts.can_cp_async ? Supported(CopyInst::kCPAsync)
                               : Unsupported(facts.async_unavailable_reason);
+  }
+
+  if (facts.prefer_instruction == PreferredCopyInstruction::kAIU) {
+    if (facts.pass_context_disables_aiu) {
+      return Unsupported("T.copy prefer_instruction=\"aiu\" conflicts with "
+                         "pass config tl.disable_aiu_lower=true.");
+    }
+    if (!aiu_supports_load_policy) {
+      return Unsupported(
+          std::string("T.copy prefer_instruction=\"aiu\" only supports "
+                      "load_cache_policy \"cg\", \"rt\", \"cs\", \"bl\", or "
+                      "\"ba\", got \"") +
+          LoadCachePolicyName(facts.load_cache_policy) + "\".");
+    }
+    return facts.can_aiu_load
+               ? Supported(CopyInst::kAiuLoad)
+               : Unsupported(
+                     "T.copy prefer_instruction=\"aiu\" requires a PPU "
+                     "AIU-capable fp16/bf16/float8_e4m3fn/float8_e5m2/"
+                     "float4_e2m1fn global->shared copy with matching dtype.");
   }
 
   if (facts.prefer_instruction == PreferredCopyInstruction::kTMA) {
@@ -353,6 +470,16 @@ CopyInstSelection SelectCopyInstForLowering(const CopyNode &op,
   }
 
   if (facts.prefer_instruction == PreferredCopyInstruction::kCPAsync) {
+    if (facts.aiu_prefetch.has_value()) {
+      return Unsupported("T.copy aiu_prefetch conflicts with "
+                         "prefer_instruction=\"cp_async\".");
+    }
+    if (!cp_async_supports_load_policy) {
+      return Unsupported(
+          std::string("T.copy prefer_instruction=\"cp_async\" only supports "
+                      "load_cache_policy \"ca\" or \"cg\", got \"") +
+          LoadCachePolicyName(facts.load_cache_policy) + "\".");
+    }
     if (!IsAutoAsyncCopyEnabled(/*default_enabled=*/true)) {
       return Unsupported(
           "T.copy prefer_instruction=\"cp_async\" conflicts with "
@@ -365,25 +492,45 @@ CopyInstSelection SelectCopyInstForLowering(const CopyNode &op,
                              facts.async_unavailable_reason);
   }
 
-  if (facts.prefer_instruction == PreferredCopyInstruction::kAIU) {
-    if (facts.pass_context_disables_aiu) {
-      return Unsupported("T.copy prefer_instruction=\"aiu\" conflicts with "
-                         "pass config tl.disable_aiu_lower=true.");
-    }
-    return facts.can_aiu_load
-               ? Supported(CopyInst::kAiuLoad)
-               : Unsupported(
-                     "T.copy prefer_instruction=\"aiu\" requires a PPU "
-                     "AIU-capable fp16/bf16/float8_e4m3fn/float8_e5m2/"
-                     "float4_e2m1fn global->shared copy with matching dtype.");
-  }
-
   if (facts.prefer_instruction == PreferredCopyInstruction::kSync) {
+    if (facts.aiu_prefetch.has_value()) {
+      return Unsupported(
+          "T.copy aiu_prefetch conflicts with prefer_instruction=\"sync\".");
+    }
     return Supported(SelectSyncLikeInst(facts));
   }
 
-  if (!facts.pass_context_disables_aiu && facts.can_aiu_load) {
+  if (facts.no_implicit_async_commit_wait) {
+    if (facts.prefer_instruction == PreferredCopyInstruction::kAuto &&
+        !facts.pass_context_disables_aiu && facts.can_aiu_load &&
+        aiu_supports_load_policy) {
+      return Supported(CopyInst::kAiuLoad);
+    }
+    if (facts.aiu_prefetch.has_value()) {
+      return Unsupported("T.copy aiu_prefetch requires AIU lowering (set "
+                         "tl.disable_aiu_lower=false and use an AIU-compatible "
+                         "global->shared copy and load_cache_policy).");
+    }
+    if (!cp_async_supports_load_policy) {
+      // Preserve explicit load_cache_policy (e.g. "cv", "cr", or "rt"/"cs"/
+      // "bl"/"ba" when AIU is disabled) via synchronous SIMT copy rather than
+      // silently dropping it in cp.async.
+      return Supported(CopyInst::kNormal);
+    }
+    return facts.can_cp_async ? Supported(CopyInst::kCPAsync)
+                              : Unsupported(facts.async_unavailable_reason);
+  }
+
+  if (!facts.pass_context_disables_aiu && facts.can_aiu_load &&
+      aiu_supports_load_policy) {
     return Supported(CopyInst::kAiuLoad);
+  }
+
+  if (facts.aiu_prefetch.has_value()) {
+    return Unsupported(
+        "T.copy aiu_prefetch requires AIU lowering (set "
+        "tl.disable_aiu_lower=false and use an AIU-compatible global->shared "
+        "copy and load_cache_policy).");
   }
 
   return Supported(SelectSyncLikeInst(facts));

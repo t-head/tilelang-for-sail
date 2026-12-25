@@ -31,12 +31,18 @@
 #include "backend/common/target_utils.h"
 #include "op/builtin.h"
 #include "op/utils.h"
+#include "ppu/op/builtin.h"
+#include "ppu/op/cache_policy.h"
 #include "tir/ir/buffer_common.h"
+
+#include <string>
+#include <unordered_map>
 
 namespace tvm {
 namespace tl {
 
 using namespace tirx;
+using namespace ffi;
 
 class LowerLDGSTGRewriter : public StmtExprMutator {
 public:
@@ -44,6 +50,35 @@ public:
                                bool enable_predicated)
       : enable_non_predicated_(enable_non_predicated),
         enable_predicated_(enable_predicated) {}
+
+  Stmt VisitStmt_(const AttrStmtNode *op) final {
+    if (op->attr_key == ppu::kAttrLoadCachePolicy ||
+        op->attr_key == ppu::kAttrStoreCachePolicy) {
+      auto var_opt = op->node.as<Var>();
+      const auto *str = op->value.as<StringImmNode>();
+      if (var_opt.has_value() && str != nullptr) {
+        Var var = var_opt.value();
+        auto &map = (op->attr_key == ppu::kAttrLoadCachePolicy)
+                        ? load_cache_policy_
+                        : store_cache_policy_;
+        auto prev_it = map.find(var);
+        bool had_prev = (prev_it != map.end());
+        std::string prev_val = had_prev ? prev_it->second : "";
+        map[var] = str->value;
+        Stmt body = this->VisitStmt(op->body);
+        if (had_prev) {
+          map[var] = prev_val;
+        } else {
+          map.erase(var);
+        }
+        if (body.same_as(op->body)) {
+          return GetRef<Stmt>(op);
+        }
+        return AttrStmt(op->node, op->attr_key, op->value, body, op->span);
+      }
+    }
+    return StmtExprMutator::VisitStmt_(op);
+  }
 
   Stmt VisitStmt_(const BufferStoreNode *store) final {
     // Skip if non-predicated lowering is disabled
@@ -229,7 +264,51 @@ public:
     return StmtExprMutator::VisitExpr_(load);
   }
 
+  static bool IsExplicitCachedLoadOp(const Op &op) {
+    return op.same_as(tl::__ldg()) || ppu::IsPPUCachedLoadOp(op);
+  }
+
   PrimExpr VisitExpr_(const CallNode *call) final {
+    // Explicit cached-load intrinsics take an address-bearing BufferLoad as
+    // their first operand. Preserve that BufferLoad so VisitExpr_(BufferLoad)
+    // does not rewrite it into a value-returning tl::ldg* call while still
+    // visiting its index/predicate expressions and any extra tail operands.
+    if (const auto *op_node = call->op.as<OpNode>()) {
+      if (IsExplicitCachedLoadOp(GetRef<Op>(op_node)) && !call->args.empty()) {
+        if (const auto *bl = call->args[0].as<BufferLoadNode>()) {
+          auto load = GetRef<BufferLoad>(bl);
+          Array<PrimExpr> new_indices = bl->indices.Map(
+              [this](const PrimExpr &idx) { return this->VisitExpr(idx); });
+          Optional<PrimExpr> new_pred = bl->predicate;
+          if (bl->predicate.defined()) {
+            new_pred = this->VisitExpr(bl->predicate.value());
+          }
+          bool changed = !new_indices.same_as(bl->indices) ||
+                         !new_pred.same_as(bl->predicate);
+          if (changed) {
+            auto *writer = load.CopyOnWrite();
+            writer->indices = std::move(new_indices);
+            writer->predicate = std::move(new_pred);
+          }
+          Array<PrimExpr> new_args;
+          new_args.reserve(call->args.size());
+          new_args.push_back(load);
+          for (size_t i = 1; i < call->args.size(); ++i) {
+            PrimExpr arg = this->VisitExpr(call->args[i]);
+            if (!arg.same_as(call->args[i])) {
+              changed = true;
+            }
+            new_args.push_back(std::move(arg));
+          }
+          if (!changed) {
+            return GetRef<PrimExpr>(call);
+          }
+          return Call(call->dtype, call->op, std::move(new_args),
+                      call->annotations, call->span);
+        }
+      }
+    }
+
     // Skip if predicated lowering is disabled
     if (!enable_predicated_) {
       return StmtExprMutator::VisitExpr_(call);
@@ -300,19 +379,65 @@ public:
   }
 
 private:
+  using VarPolicyMap =
+      std::unordered_map<Var, std::string, ObjectPtrHash, ObjectPtrEqual>;
   bool enable_non_predicated_{false};
   bool enable_predicated_{true};
   ffi::Optional<PrimExpr>
       current_predicate_; // Track predicate context for nested loads
+  VarPolicyMap load_cache_policy_;
+  VarPolicyMap store_cache_policy_;
+
+  Map<String, ObjectRef>
+  MakeCachePolicyAnnotations(const Var &buffer_var,
+                             const VarPolicyMap &policy_map) {
+    Map<String, ObjectRef> ann;
+    auto it = policy_map.find(buffer_var);
+    if (it != policy_map.end() && !it->second.empty()) {
+      ann.Set("cache_policy", StringImm(it->second));
+    }
+    return ann;
+  }
+
+  static bool CanLowerLoadToPredicatedLDG(const BufferLoadNode *load) {
+    if (!IsGlobalBuffer(load->buffer) || load->indices.size() != 1U) {
+      return false;
+    }
+    int total_bits = 0;
+    if (const auto *ramp = load->indices[0].as<RampNode>()) {
+      const auto *stride_imm = ramp->stride.as<IntImmNode>();
+      if (stride_imm == nullptr || stride_imm->value != 1) {
+        return false;
+      }
+      total_bits = load->indices[0]->dtype.lanes() * load->buffer->dtype.bits();
+    } else {
+      total_bits = load->buffer->dtype.bits();
+    }
+    return total_bits == 32 || total_bits == 64 || total_bits == 128 ||
+           total_bits == 256;
+  }
 
   bool CanEvaluateStoreValueOutsidePredicate(const PrimExpr &value) {
+    // Lowering `if (pred) { Y[...] = value; }` to `stg_conditional(Y, value,
+    // pred)` evaluates `value` unconditionally before checking `pred`. Keep
+    // the original `IfThenElse` whenever `value` contains an explicit cached
+    // load (which is preserved rather than lowered to predicated ldg) or any
+    // BufferLoad that cannot be guarded by predicated ldg.
     bool safe = true;
     PostOrderVisit(value, [&](const ObjectRef &node) {
       if (!safe) {
         return;
       }
+      if (const auto *call = node.as<CallNode>()) {
+        if (const auto *op_node = call->op.as<OpNode>()) {
+          if (IsExplicitCachedLoadOp(GetRef<Op>(op_node))) {
+            safe = false;
+            return;
+          }
+        }
+      }
       if (const auto *load = node.as<BufferLoadNode>()) {
-        safe = IsGlobalBuffer(load->buffer);
+        safe = CanLowerLoadToPredicatedLDG(load);
       }
     });
     return safe;
@@ -350,7 +475,9 @@ private:
     }
 
     // Create ldg call
-    PrimExpr ldg_result = Call(ret_dtype, ldg_op, {ptr});
+    auto ann =
+        MakeCachePolicyAnnotations(load->buffer->data, load_cache_policy_);
+    PrimExpr ldg_result = Call(ret_dtype, ldg_op, {ptr}, ann);
 
     // Reinterpret to the original dtype if needed
     if (load->dtype != ret_dtype) {
@@ -385,7 +512,9 @@ private:
     }
 
     // Create predicated ldg call
-    PrimExpr ldg_result = Call(ret_dtype, ldg_op, {ptr, predicate});
+    auto ann =
+        MakeCachePolicyAnnotations(load->buffer->data, load_cache_policy_);
+    PrimExpr ldg_result = Call(ret_dtype, ldg_op, {ptr, predicate}, ann);
 
     // Reinterpret to the original dtype if needed
     if (load->dtype != ret_dtype) {
@@ -433,7 +562,9 @@ private:
     }
 
     // Create stg call
-    return Evaluate(Call(DataType::Handle(), *stg_op, {ptr, value}));
+    auto ann =
+        MakeCachePolicyAnnotations(store->buffer->data, store_cache_policy_);
+    return Evaluate(Call(DataType::Handle(), *stg_op, {ptr, value}, ann));
   }
 
   // Lower a predicated BufferStore to stg intrinsic
@@ -482,7 +613,10 @@ private:
     }
 
     // Create predicated stg call
-    return Evaluate(Call(DataType::Handle(), *stg_op, {ptr, value, predicate}));
+    auto ann =
+        MakeCachePolicyAnnotations(store->buffer->data, store_cache_policy_);
+    return Evaluate(
+        Call(DataType::Handle(), *stg_op, {ptr, value, predicate}, ann));
   }
 };
 
