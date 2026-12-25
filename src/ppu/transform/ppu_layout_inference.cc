@@ -101,6 +101,25 @@ Optional<Buffer> FindLayoutAnchorBuffer(const Array<Buffer> &buffers,
   return Optional<Buffer>();
 }
 
+/*!
+ * \brief Reject loop layouts that PartitionLoop would fail to invert, as
+ * a LayoutConflictException that feeds the m16n8 retry in Substitute().
+ */
+void ValidateLoopLayoutInvertible(const For &root, const Fragment &loop_layout,
+                                  bool require_padding_guard) {
+  try {
+    (void)loop_layout->InverseWithLevel(require_padding_guard);
+  } catch (const std::exception &err) {
+    std::ostringstream msg;
+    msg << "The layout inferred for the parallel loop cannot be inverted by "
+           "the lowering pass, so the loop cannot be mapped to threads:\n"
+        << root << "\nloop layout: " << loop_layout->DebugOutput()
+        << "\nforward_thread: " << loop_layout->GetForwardThread()
+        << "\nunderlying reason: " << err.what();
+    throw LayoutConflictException(msg.str());
+  }
+}
+
 using namespace tirx;
 using arith::IRMutatorWithAnalyzer;
 using arith::IRVisitorWithAnalyzer;
@@ -667,6 +686,11 @@ public:
         ICHECK(for_infer->GetLoopLayout().defined())
             << "The Layout for Parallel for cannot be inferred correctly:\n"
             << for_infer->GetRoot();
+        // PartitionLoop inverts this layout with the same flag; reject
+        // non-invertible layouts here so the m16n8 retry can rescue them.
+        ValidateLoopLayoutInvertible(
+            for_infer->GetRoot(), for_infer->GetLoopLayout(),
+            for_infer->LoopLayoutRequiresPaddingGuard());
         for_map.Set(for_infer->GetRoot(), for_infer->GetLoopLayout());
         if (for_infer->LoopLayoutRequiresPaddingGuard()) {
           padding_guard_map.Set(for_infer->GetRoot(), Bool(true));
