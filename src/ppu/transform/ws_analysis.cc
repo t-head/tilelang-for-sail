@@ -45,10 +45,11 @@ private:
 
 } // namespace
 
-PPUWSCopyClassification ClassifyPPUWSCopy(const CopyNode *copy, Target target,
-                                          int producer_threads) {
+PPUWSCopyClassification
+ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
+                  const Map<Var, Layout> &annotated_layouts) {
   PPUWSCopyClassification result;
-  if (copy == nullptr || !IsGlobalBuffer(copy->src) ||
+  if (!copy.defined() || !IsGlobalBuffer(copy->src) ||
       !IsSharedBuffer(copy->dst) || copy->src->dtype != copy->dst->dtype) {
     result.selection = {
         CopyInst::kInvalid, false,
@@ -77,7 +78,7 @@ PPUWSCopyClassification ClassifyPPUWSCopy(const CopyNode *copy, Target target,
   // SelectCopyInstForLowering gives no-implicit copies the WS-specific choice:
   // AIU when enabled and eligible, otherwise cp.async. Clone only the operator
   // metadata so classification does not mutate the input PrimFunc.
-  ObjectPtr<CopyNode> probe = make_object<CopyNode>(*copy);
+  ObjectPtr<CopyNode> probe = make_object<CopyNode>(*copy.get());
   probe->annotations.Set(attr::kAsyncCopyNoImplicitCommitWait,
                          IntImm(DataType::Int(32), 1));
   CopyAnalysisContext ctx;
@@ -91,7 +92,8 @@ PPUWSCopyClassification ClassifyPPUWSCopy(const CopyNode *copy, Target target,
   bool automatic = !copy->annotations.count("prefer_instruction");
   if (result.selection.inst == CopyInst::kCPAsync ||
       (automatic && result.selection.inst == CopyInst::kAiuLoad)) {
-    if (PPUWSCopyRequiresSynchronousCPAsync(*probe, producer_threads)) {
+    if (PPUWSCopyRequiresSynchronousCPAsync(*probe, producer_threads,
+                                            annotated_layouts)) {
       result.kind = PPUWSTileStmtKind::kConsumer;
       result.selection = {
           CopyInst::kInvalid, false,
