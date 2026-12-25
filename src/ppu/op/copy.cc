@@ -434,16 +434,44 @@ For MakePPUSIMTLoop(const CopyNode &op, ppu::CopyInst copy_inst,
 
 namespace ppu {
 
-bool PPUWSCopyRequiresSynchronousCPAsync(const CopyNode &op,
-                                         int producer_threads) {
+bool PPUWSCopyRequiresSynchronousCPAsync(
+    const CopyNode &op, int producer_threads,
+    const Map<Var, Layout> &annotated_layouts) {
   ICHECK_GT(producer_threads, 0);
+  if (!IsPPUSubwordAsyncCopyAutoWidthCandidate(op, CopyInst::kCPAsync)) {
+    return false;
+  }
+
   arith::Analyzer analyzer;
-  Range thread_bounds =
-      Range::FromMinExtent(IntImm(DataType::Int(32), 0),
-                           IntImm(DataType::Int(32), producer_threads));
+  LayoutMap layout_map;
+  Map<Buffer, Buffer> buffer_remap;
+  for (const Buffer &buffer : {op.src, op.dst}) {
+    auto annotation = annotated_layouts.Get(buffer->data);
+    if (!annotation) {
+      continue;
+    }
+    const Layout &layout = annotation.value();
+    const Array<PrimExpr> input_shape = layout->InputShape();
+    // Layout inference may reshape annotations for aliased views.
+    if (input_shape.size() != buffer->shape.size()) {
+      return true;
+    }
+    for (size_t i = 0; i < input_shape.size(); ++i) {
+      if (!analyzer.CanProveEqual(input_shape[i], buffer->shape[i])) {
+        return true;
+      }
+    }
+    layout_map.Set(buffer, layout);
+    buffer_remap.Set(buffer,
+                     Buffer(buffer->data, buffer->dtype, layout->OutputShape(),
+                            {}, buffer->elem_offset, buffer->name,
+                            buffer->data_alignment, buffer->offset_factor,
+                            buffer->buffer_type));
+  }
+  Range thread_bounds = Range::FromMinExtent(0, producer_threads);
   return RequiresSynchronousPPUSubwordCopy(op, CopyInst::kCPAsync,
-                                           thread_bounds, Map<Buffer, Buffer>(),
-                                           LayoutMap(), &analyzer);
+                                           thread_bounds, buffer_remap,
+                                           layout_map, &analyzer);
 }
 
 struct Copy {

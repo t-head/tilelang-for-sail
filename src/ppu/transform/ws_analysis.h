@@ -32,8 +32,9 @@ struct PPUWSCopyClassification {
 // Classify in the same no-implicit-commit/wait context used by WS lowering.
 // Explicit preferences remain authoritative; unsupported preferences decline
 // the candidate instead of silently selecting another instruction.
-PPUWSCopyClassification ClassifyPPUWSCopy(const CopyNode *copy, Target target,
-                                          int producer_threads);
+PPUWSCopyClassification
+ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
+                  const Map<Var, Layout> &annotated_layouts);
 
 bool IsPPUWSProducer(PPUWSTileStmtKind kind);
 

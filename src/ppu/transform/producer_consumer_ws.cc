@@ -400,7 +400,7 @@ class ProducerConsumerWSRewriter : public StmtExprMutator {
 public:
   static bool Validate(const PrimFunc &f, const Target &target,
                        int64_t configured_producer_threads) {
-    ProducerConsumerWSRewriter rewriter(/*validate_only=*/true);
+    ProducerConsumerWSRewriter rewriter(f->body, /*validate_only=*/true);
     rewriter.target_ = target;
     rewriter.configured_producer_threads_ = configured_producer_threads;
     rewriter(f->body);
@@ -412,7 +412,7 @@ public:
     if (!target.has_value()) {
       return f;
     }
-    ProducerConsumerWSRewriter rewriter(/*validate_only=*/false);
+    ProducerConsumerWSRewriter rewriter(f->body, /*validate_only=*/false);
     rewriter.target_ = target.value();
     rewriter.configured_producer_threads_ = configured_producer_threads;
     f.CopyOnWrite()->body = rewriter(f->body);
@@ -423,8 +423,20 @@ public:
   }
 
 private:
-  explicit ProducerConsumerWSRewriter(bool validate_only)
-      : validate_only_(validate_only) {}
+  ProducerConsumerWSRewriter(const Stmt &body, bool validate_only)
+      : validate_only_(validate_only) {
+    PostOrderVisit(body, [this](const ObjectRef &node) {
+      const auto *block = node.as<SBlockNode>();
+      if (block == nullptr) {
+        return;
+      }
+      if (auto layouts = block->annotations.Get(attr::kLayoutMap)) {
+        for (const auto &[var, layout] : Downcast<Map<Var, Layout>>(*layouts)) {
+          annotated_layouts_.Set(var, layout);
+        }
+      }
+    });
+  }
 
   Stmt VisitStmt_(const AttrStmtNode *op) final {
     if (op->attr_key == tirx::attr::thread_extent) {
@@ -571,7 +583,7 @@ private:
           return false;
         }
         PPUWSCopyClassification classification = ClassifyPPUWSCopy(
-            copy.get(), target_, plan->producer_thread_extent);
+            copy, target_, plan->producer_thread_extent, annotated_layouts_);
         if (!classification.selection.supported ||
             !IsPPUWSProducer(classification.kind)) {
           return false;
@@ -838,6 +850,7 @@ private:
   bool transformed_{false};
   bool unsupported_thread_geometry_{false};
   Target target_;
+  Map<Var, Layout> annotated_layouts_;
   int64_t configured_producer_threads_{0};
   IterVar thread_iv_;
   const SBlockRealizeNode *thread_scope_block_{nullptr};
