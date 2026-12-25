@@ -434,6 +434,46 @@ For MakePPUSIMTLoop(const CopyNode &op, ppu::CopyInst copy_inst,
 
 namespace ppu {
 
+bool PPUWSCopyRequiresSynchronousCPAsync(
+    const CopyNode &op, int producer_threads,
+    const Map<Var, Layout> &annotated_layouts) {
+  ICHECK_GT(producer_threads, 0);
+  if (!IsPPUSubwordAsyncCopyAutoWidthCandidate(op, CopyInst::kCPAsync)) {
+    return false;
+  }
+
+  arith::Analyzer analyzer;
+  LayoutMap layout_map;
+  Map<Buffer, Buffer> buffer_remap;
+  for (const Buffer &buffer : {op.src, op.dst}) {
+    auto annotation = annotated_layouts.Get(buffer->data);
+    if (!annotation) {
+      continue;
+    }
+    const Layout &layout = annotation.value();
+    const Array<PrimExpr> input_shape = layout->InputShape();
+    // Layout inference may reshape annotations for aliased views.
+    if (input_shape.size() != buffer->shape.size()) {
+      return true;
+    }
+    for (size_t i = 0; i < input_shape.size(); ++i) {
+      if (!analyzer.CanProveEqual(input_shape[i], buffer->shape[i])) {
+        return true;
+      }
+    }
+    layout_map.Set(buffer, layout);
+    buffer_remap.Set(buffer,
+                     Buffer(buffer->data, buffer->dtype, layout->OutputShape(),
+                            {}, buffer->elem_offset, buffer->name,
+                            buffer->data_alignment, buffer->offset_factor,
+                            buffer->buffer_type));
+  }
+  Range thread_bounds = Range::FromMinExtent(0, producer_threads);
+  return RequiresSynchronousPPUSubwordCopy(op, CopyInst::kCPAsync,
+                                           thread_bounds, buffer_remap,
+                                           layout_map, &analyzer);
+}
+
 struct Copy {
   static LayoutMap InferLayout(const CopyNode &op,
                                const LayoutInferArgs &layout_args,
@@ -547,14 +587,24 @@ Stmt Copy::LowerCPAsync(const CopyNode &op, const LowerArgs &lower_args,
   bool enable_async_copy =
       pass_ctx->GetConfig<Bool>(kEnableAsyncCopy, Bool(true)).value();
   bool no_implicit_commit_wait = GetNoImplicitAsyncCommitWait(op);
+  bool ws_aiu_fallback_commit = GetBoolAnnotation(op, kPPUWSAiuFallbackCommit);
+  bool ws_require_async =
+      GetBoolAnnotation(op, kPPUWSRequireAsync) || ws_aiu_fallback_commit;
   bool explicit_async_semantics = no_implicit_commit_wait || GetIsAsyncCopy(op);
   if (!enable_async_copy && !explicit_async_semantics) {
+    ICHECK(!ws_require_async)
+        << "tl.ppu_ws_require_async cannot fall back to a synchronous copy "
+           "when asynchronous copy lowering is disabled.";
     return LowerNormal(op, lower_args, analyzer);
   }
 
   if (RequiresSynchronousPPUSubwordCopy(
           op, CopyInst::kCPAsync, lower_args.thread_bounds,
           lower_args.buffer_remap, lower_args.layout_map, analyzer)) {
+    ICHECK(!ws_require_async)
+        << "tl.ppu_ws_require_async requires cp.async, but the copy has "
+           "subword alignment or transaction constraints that require "
+           "synchronous lowering.";
     return LowerNormal(op, lower_args, analyzer);
   }
 
@@ -591,6 +641,11 @@ Stmt Copy::LowerCPAsync(const CopyNode &op, const LowerArgs &lower_args,
                   << "), no_implicit_async_commit_wait="
                   << no_implicit_commit_wait
                   << ", is_async_copy=" << GetIsAsyncCopy(op);
+    if (ws_require_async) {
+      LOG(FATAL) << "tl.ppu_ws_require_async requires cp.async lowering, but "
+                    "InjectPTXAsyncCopy found no eligible global->shared "
+                    "store.";
+    }
     if (no_implicit_commit_wait) {
       DLOG(WARNING)
           << "Pipeline-managed async copy fallback to normal copy because "
@@ -608,6 +663,13 @@ Stmt Copy::LowerCPAsync(const CopyNode &op, const LowerArgs &lower_args,
     return LowerNormal(op, lower_args, analyzer);
   }
   if (no_implicit_commit_wait) {
+    if (ws_aiu_fallback_commit) {
+      // Automatic AIU fallback has no separate WS commit, so this copy must
+      // close its own group.
+      Stmt commit_group =
+          Evaluate(Call(DataType::Handle(), builtin::ptx_commit_group(), {}));
+      return SeqStmt({cp_async_loop, commit_group});
+    }
     return cp_async_loop;
   }
   if (GetIsAsyncCopy(op)) {

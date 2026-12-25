@@ -133,6 +133,10 @@ bool TargetPPUHasNamedBarrier(Target target) {
   return TargetIsPPU(target);
 }
 
+bool TargetPPUHasMBarrier(Target target) {
+  return TargetIsPPU(target) && GetPPUArchInt(target) >= 15;
+}
+
 TVM_FFI_STATIC_INIT_BLOCK() {
   namespace refl = tvm::ffi::reflection;
   refl::GlobalDef()

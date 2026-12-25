@@ -236,7 +236,7 @@ def test_ppu_language_composes_common_and_supported_intrinsics():
     assert T.copy is not T_comm.copy
     assert set(T.__all__) >= PPU_ONLY_TIR_EXPORTS
     assert {"ptx_ldmatrix", "ptx_mma", "ptx_mma_sp"} <= set(T.__all__)
-    assert (CUDA_ONLY_NAMES - {"rng_init", "pdl_trigger"}).isdisjoint(T.__all__)
+    assert (CUDA_ONLY_NAMES - {"rng_init", "pdl_trigger", "ws"}).isdisjoint(T.__all__)
     assert ROCM_ONLY_NAMES.isdisjoint(T.__all__)
     assert METAL_ONLY_TIR_EXPORTS.isdisjoint(T.__all__)
     for name in PPU_ONLY_TIR_EXPORTS:

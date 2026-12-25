@@ -28,6 +28,7 @@ TVM_REGISTER_PASS_CONFIG_OPTION(kPPUCompiler, ffi::String);
 TVM_REGISTER_PASS_CONFIG_OPTION(kPpuD2DDispatchPingPong, PrimExpr);
 TVM_REGISTER_PASS_CONFIG_OPTION(kPpuOneBatchPerCE, PrimExpr);
 TVM_REGISTER_PASS_CONFIG_OPTION(kPpuTbPerCu, PrimExpr);
+TVM_REGISTER_PASS_CONFIG_OPTION(kPPUWSProducerThreads, Integer);
 
 // tl.clamp_symmetric (registered by the CUDA op set, whose builtin.h this
 // file's header includes) intentionally keeps no ppu.FLowerIntrinsic

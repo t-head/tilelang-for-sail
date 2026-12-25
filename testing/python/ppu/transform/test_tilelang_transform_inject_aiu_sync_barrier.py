@@ -394,18 +394,19 @@ def test_prefetch_pattern_wait_gt_zero():
 def test_stage_gt0_no_aiu_sync_barrier():
     """stage>0 loops (pipelined) should NOT get AIU sync barrier treatment.
 
-    The commit/wait in pipelined mode comes from InjectSoftwarePipeline,
-    not InjectAIUSyncBarrier. This test verifies pipelined compilation works
-    correctly with AIU enabled.
+    Pipelined multi-stage AIU copies complete through mbarrier arrival
+    (manual producer/consumer WS or software pipeline) rather than
+    InjectAIUSyncBarrier's cp_async_commit/cp_async_wait group. This test
+    verifies pipelined compilation works correctly with AIU enabled.
     """
     source = _compile_with_aiu(_pipelined_gemm_kernel(num_stages=3))
 
     # AIU lower should still be active (aiu_load present)
     assert "tl::aiu_load" in source, "Expected tl::aiu_load in generated CUDA source for pipelined GEMM"
-    # Pipelined mode should still produce valid code with async operations
-    assert "tl::cp_async_commit()" in source and "tl::cp_async_wait" in source, (
-        "Expected both cp_async_commit and cp_async_wait in pipelined GEMM source"
-    )
+    assert "uint64_t mbarrier_mem[" in source
+    assert "mbarrier_cp_async_arrive_noinc" in source
+    assert "tl::cp_async_commit()" not in source
+    assert "tl::cp_async_wait" not in source
 
 
 @tilelang.testing.requires_ppu_compute_version(1, 5)
@@ -422,8 +423,10 @@ def test_fp8_pipeline_has_b8_aiu_sync_operations():
     source = _compile_with_aiu(_fp8_aiu_gemm_kernel(num_stages=3))
 
     assert "tl::aiu_load" in source
-    assert "tl::cp_async_commit()" in source
-    assert "tl::cp_async_wait" in source
+    assert "uint64_t mbarrier_mem[" in source
+    assert "mbarrier_cp_async_arrive_noinc" in source
+    assert "tl::cp_async_commit()" not in source
+    assert "tl::cp_async_wait" not in source
 
 
 @tilelang.testing.requires_ppu_compute_version(1, 5)
@@ -440,8 +443,10 @@ def test_fp8_e5m2_pipeline_has_b8_aiu_sync_operations():
     source = _compile_with_aiu(_fp8_aiu_gemm_kernel(num_stages=3, dtype=T.float8_e5m2))
 
     assert "tl::aiu_load" in source
-    assert "tl::cp_async_commit()" in source
-    assert "tl::cp_async_wait" in source
+    assert "uint64_t mbarrier_mem[" in source
+    assert "mbarrier_cp_async_arrive_noinc" in source
+    assert "tl::cp_async_commit()" not in source
+    assert "tl::cp_async_wait" not in source
 
 
 @tilelang.testing.requires_ppu_compute_version(1, 5)

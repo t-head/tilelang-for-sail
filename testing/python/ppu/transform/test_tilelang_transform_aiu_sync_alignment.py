@@ -17,6 +17,22 @@ pytestmark = pytest.mark.skipif(
 
 tir = tvm.tirx
 
+SYNC_RELEASE_OPS = (
+    "tirx.ptx_arrive_barrier",
+    "tl.named_barrier_arrive",
+    "tl.ptx_arrive_cluster_barrier",
+    "tirx.ptx_arrive_barrier_expect_tx",
+)
+ASYNC_RELEASE_OPS = (
+    "tirx.ptx_cp_async_barrier",
+    "tl.ptx_cp_async_barrier_noinc",
+)
+
+
+def _inject(func):
+    module = tvm.IRModule({"main": func})
+    return tilelang.ppu.transform.InjectAIUSyncBarrier()(module)["main"]
+
 
 def _load(buffer, src, caller=False, pointer=None):
     return tir.Evaluate(
@@ -43,13 +59,29 @@ def _events(stmt, conditions):
         for child in stmt.seq:
             events.extend(_events(child, conditions))
     elif isinstance(stmt, tir.IfThenElse):
-        branch = stmt.then_case if conditions[stmt.condition.name] else stmt.else_case
+        condition = conditions[stmt.condition.name]
+        if isinstance(condition, (list, tuple)):
+            condition = condition[conditions.get("_iteration", 0)]
+        branch = stmt.then_case if condition else stmt.else_case
         if branch is not None:
             events.extend(_events(branch, conditions))
     elif isinstance(stmt, tir.For):
         extent = conditions[stmt.extent.name] if isinstance(stmt.extent, tir.Var) else int(stmt.extent)
-        for _ in range(extent):
-            events.extend(_events(stmt.body, conditions))
+        for iteration in range(extent):
+            nested = dict(conditions)
+            nested["_iteration"] = iteration
+            events.extend(_events(stmt.body, nested))
+    elif isinstance(stmt, tir.While):
+        for iteration in range(conditions[stmt.condition.name]):
+            nested = dict(conditions)
+            nested["_iteration"] = iteration
+            events.extend(_events(stmt.body, nested))
+    elif isinstance(stmt, tir.Bind):
+        aliases = conditions.setdefault("aliases", {})
+        if isinstance(stmt.value, tir.Call):
+            aliases[stmt.var.name] = stmt.value.args[1].name
+        elif isinstance(stmt.value, tir.Var):
+            aliases[stmt.var.name] = aliases.get(stmt.value.name, stmt.value.name)
     elif isinstance(stmt, tir.AttrStmt):
         events.extend(_events(stmt.body, conditions))
     elif isinstance(stmt, tir.SBlockRealize):
@@ -64,16 +96,300 @@ def _events(stmt, conditions):
         events.append(("write", stmt.buffer.name))
     elif isinstance(stmt, tir.Evaluate):
         value = stmt.value
-        if isinstance(value, tir.BufferLoad):
+        if isinstance(value, tir.Let):
+            events.extend(_events(tir.Evaluate(value.body), conditions))
+        elif isinstance(value, tir.BufferLoad):
             events.append(("read", value.buffer.name))
         elif isinstance(value, tir.Call):
             if value.op.name == "tl.ppu_aiu_load":
-                events.append(("load", value.args[0].args[1].name))
+                destination = value.args[0]
+                if isinstance(destination, tir.Call):
+                    name = destination.args[1].name
+                else:
+                    name = conditions.get("aliases", {}).get(destination.name, destination.name)
+                events.append(("load", name))
             elif value.op.name == "tirx.ptx_commit_group":
                 events.append(("commit", None))
             elif value.op.name == "tirx.ptx_wait_group":
                 events.append(("wait", int(value.args[0])))
+            elif value.op.name in SYNC_RELEASE_OPS + ASYNC_RELEASE_OPS:
+                events.append(("release", value.op.name))
     return events
+
+
+def _release(op_name, barrier):
+    if op_name == "tl.named_barrier_arrive":
+        args = [1, 128]
+    elif op_name == "tl.ptx_arrive_cluster_barrier":
+        args = [barrier[0], 0]
+    elif op_name == "tirx.ptx_arrive_barrier_expect_tx":
+        args = [barrier[0], 128]
+    else:
+        args = [barrier[0]]
+    return tir.Evaluate(tir.Call("handle", tvm.ir.Op.get(op_name), args))
+
+
+def _run_release(op_name):
+    src = tir.Var("src", "handle")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    body = tir.SeqStmt([_load(x, src), _release(op_name, barrier)])
+    func = tir.PrimFunc([src, x.data, barrier.data], body)
+    result = _inject(func)
+    return _events(result.body, {})
+
+
+@pytest.mark.parametrize("op_name", SYNC_RELEASE_OPS)
+def test_aiu_drains_before_synchronous_release(op_name):
+    assert _run_release(op_name) == [
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("release", op_name),
+    ]
+
+
+@pytest.mark.parametrize("op_name", ASYNC_RELEASE_OPS)
+def test_async_release_does_not_force_aiu_drain(op_name):
+    assert _run_release(op_name) == [
+        ("load", "X"),
+        ("commit", None),
+        ("release", op_name),
+    ]
+
+
+@pytest.mark.parametrize("wrapper", ["attr", "block", "realize"])
+@pytest.mark.parametrize("op_name", SYNC_RELEASE_OPS)
+def test_wrapped_synchronous_release_drains_aiu(wrapper, op_name):
+    src = tir.Var("src", "handle")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    release = _release(op_name, barrier)
+    if wrapper == "attr":
+        release = tir.AttrStmt(tir.IntImm("int32", 0), "warp_specialize", 0, release)
+    else:
+        block = tir.SBlock([], [], [], "release", release)
+        release = block if wrapper == "block" else tir.SBlockRealize([], True, block)
+    body = tir.SeqStmt([_load(x, src), release])
+    func = tir.PrimFunc([src, x.data, barrier.data], body)
+    result = _inject(func)
+    assert _events(result.body, {}) == [
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("release", op_name),
+    ]
+
+
+@pytest.mark.parametrize("wait_scope", [False, True])
+def test_wait_all_does_not_hide_new_group_release(wait_scope):
+    src = tir.Var("src", "handle")
+    r, x = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("R", "X")]
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    statement = tir.SeqStmt([_load(x, src), _release(op_name, barrier)])
+    if wait_scope:
+        statement = tir.AttrStmt(
+            0,
+            "async_wait_queue_scope",
+            0,
+            tir.AttrStmt(0, "async_wait_inflight_count", 0, statement),
+        )
+    else:
+        statement = tir.SeqStmt([_wait(), statement])
+    func = tir.PrimFunc(
+        [src, r.data, x.data, barrier.data],
+        tir.SeqStmt([_load(r, src), statement]),
+    )
+    result = _inject(func)
+    assert _events(result.body, {}) == [
+        ("load", "R"),
+        ("commit", None),
+        ("wait", 0),
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("release", op_name),
+    ]
+
+
+@pytest.mark.parametrize("op_name", SYNC_RELEASE_OPS)
+def test_while_synchronous_release_drains_aiu(op_name):
+    src = tir.Var("src", "handle")
+    condition = tir.Var("condition", "bool")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    loop = tir.While(condition, _release(op_name, barrier))
+    func = tir.PrimFunc(
+        [src, condition, x.data, barrier.data],
+        tir.SeqStmt([_load(x, src), loop]),
+    )
+    result = _inject(func)
+    for trips in (0, 2):
+        assert (
+            _events(result.body, {"condition": trips})
+            == [
+                ("load", "X"),
+                ("commit", None),
+                ("wait", 0),
+            ]
+            + [("release", op_name)] * trips
+        )
+
+
+def test_while_backedge_drains_before_synchronous_release_and_reload():
+    src = tir.Var("src", "handle")
+    condition = tir.Var("condition", "bool")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    loop = tir.While(
+        condition,
+        tir.SeqStmt([_release(op_name, barrier), _load(x, src)]),
+    )
+    func = tir.PrimFunc([src, condition, x.data, barrier.data], loop)
+    result = _inject(func)
+    assert (
+        _events(result.body, {"condition": 3})
+        == [
+            ("wait", 0),
+            ("release", op_name),
+            ("load", "X"),
+            ("commit", None),
+        ]
+        * 3
+    )
+
+
+def test_while_wait_does_not_drain_zero_trip_exit():
+    src = tir.Var("src", "handle")
+    condition = tir.Var("condition", "bool")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    loop = tir.While(condition, tir.SeqStmt([_wait(), _release(op_name, barrier)]))
+    body = tir.SeqStmt([_load(x, src), loop, tir.Evaluate(x[0])])
+    func = tir.PrimFunc([src, condition, x.data, barrier.data], body)
+    result = _inject(func)
+    for trips in (0, 2):
+        assert _events(result.body, {"condition": trips}) == [
+            ("load", "X"),
+            ("commit", None),
+        ] + [
+            ("wait", 0),
+            ("release", op_name),
+        ] * trips + [
+            ("wait", 0),
+            ("read", "X"),
+        ]
+
+
+def test_while_exit_preserves_new_pending_generations():
+    src = tir.Var("src", "handle")
+    condition = tir.Var("condition", "bool")
+    x, z = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Z")]
+    loop = tir.While(condition, tir.SeqStmt([_wait(), _load(x, src)]))
+    body = tir.SeqStmt([_load(z, src), loop, tir.Evaluate(x[0]), tir.Evaluate(z[0])])
+    func = tir.PrimFunc([src, condition, x.data, z.data], body)
+    result = _inject(func)
+    for trips in (0, 2):
+        events = _events(result.body, {"condition": trips})
+        assert events[-3:] == [("wait", 0), ("read", "X"), ("read", "Z")]
+        pending = set()
+        open_group = False
+        for kind, value in events:
+            if kind == "load":
+                assert not open_group
+                pending.add(value)
+                open_group = True
+            elif kind == "commit":
+                open_group = False
+            elif kind == "wait":
+                assert value == 0
+                pending.clear()
+            elif kind == "read":
+                assert value not in pending
+
+
+def test_loop_backedge_drains_before_synchronous_release_and_reload():
+    src = tir.Var("src", "handle")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    loop = tir.For(
+        tir.Var("i", "int32"),
+        0,
+        3,
+        tir.ForKind.SERIAL,
+        tir.SeqStmt([_release(op_name, barrier), _load(x, src)]),
+    )
+    func = tir.PrimFunc([src, x.data, barrier.data], loop)
+    result = _inject(func)
+    assert (
+        _events(result.body, {})
+        == [
+            ("wait", 0),
+            ("release", op_name),
+            ("load", "X"),
+            ("commit", None),
+        ]
+        * 3
+    )
+
+
+@pytest.mark.parametrize("repeat_read", [False, True])
+def test_loop_backedge_covers_every_pending_group(repeat_read):
+    src = tir.Var("src", "handle")
+    x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
+    statements = [tir.Evaluate(x[0])]
+    if repeat_read:
+        statements.append(tir.Evaluate(x[0]))
+    statements += [tir.Evaluate(y[0]), _load(x, src), _load(y, src)]
+    loop = tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, tir.SeqStmt(statements))
+    func = tir.PrimFunc([src, x.data, y.data], loop)
+    result = _inject(func)
+    expected = [("wait", 1), ("read", "X")]
+    if repeat_read:
+        expected.append(("read", "X"))
+    expected += [
+        ("wait", 0),
+        ("read", "Y"),
+        ("load", "X"),
+        ("commit", None),
+        ("load", "Y"),
+        ("commit", None),
+    ]
+    assert _events(result.body, {}) == expected * 2
+
+
+@pytest.mark.parametrize("loop_kind", ["for", "while"])
+@pytest.mark.parametrize("wrapper", ["if", "block", "realize"])
+def test_non_seq_loop_body_drains_branch_tail(loop_kind, wrapper):
+    src = tir.Var("src", "handle")
+    condition = tir.Var("condition", "bool")
+    branch = tir.Var("branch", "bool")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    body = tir.IfThenElse(branch, _load(x, src), _release(op_name, barrier))
+    if wrapper != "if":
+        body = tir.SBlock([], [], [], "branch", body)
+        if wrapper == "realize":
+            body = tir.SBlockRealize([], True, body)
+    if loop_kind == "for":
+        body = tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, body)
+    else:
+        body = tir.While(condition, body)
+    func = tir.PrimFunc([src, condition, branch, x.data, barrier.data], body)
+    result = _inject(func)
+    events = _events(result.body, {"condition": 2, "branch": [True, False]})
+    assert events == [
+        ("wait", 0),
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("release", op_name),
+    ]
 
 
 @pytest.mark.parametrize("pattern", ["reported", "mixed", "nested", "unequal", "optional", "loop", "reversed"])
@@ -108,7 +424,7 @@ def test_branch_commit_and_wait_safety(pattern):
     if pattern == "loop":
         body = tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, body)
     func = tir.PrimFunc([src, condition, inner] + [b.data for b in buffers.values()], body)
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for condition_value in (False, True):
         for inner_value in (False, True):
             events = _events(result.body, {"condition": condition_value, "inner": inner_value})
@@ -160,7 +476,7 @@ def test_multiple_branch_paths_wait_for_all_groups(arms, in_loop):
     if in_loop:
         body = tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, body)
     func = tir.PrimFunc([src, *conditions, *[b.data for b in buffers]], body)
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for values in product((False, True), repeat=len(conditions)):
         events = _events(result.body, dict(zip((c.name for c in conditions), values)))
         outstanding = set()
@@ -204,7 +520,7 @@ def test_loop_exit_preserves_new_pending_generations(extent, nested, tail):
         [src, n, condition, x.data, y.data, z.data],
         tir.SeqStmt([_load(x, src), _wait(), loop, _load(z, src), tir.Evaluate(x[0]), tir.Evaluate(y[0]), tir.Evaluate(z[0])]),
     )
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for trips, enabled in product((0, 1, 3), (False, True)):
         events = _events(result.body, {"n": trips, "condition": enabled})
         pending, open_group = [], set()
@@ -236,7 +552,7 @@ def test_block_exit_does_not_assume_reduction_init_always_runs(drain_tail):
     block = tir.SBlock([], [], [], "test", body, init=_wait())
     realize = tir.SBlockRealize([], predicate, block)
     func = tir.PrimFunc([src, predicate, x.data, y.data], tir.SeqStmt([_load(x, src), realize, tir.Evaluate(x[0]), tir.Evaluate(y[0])]))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for enabled, run_init in product((False, True), repeat=2):
         events = _events(result.body, {"predicate": enabled, "run_init": run_init})
         pending, open_group = [], set()
@@ -258,7 +574,7 @@ def test_straight_line_loads_keep_precise_waits():
     x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
     body = tir.SeqStmt([_load(x, src), _load(y, src), tir.Evaluate(x[0]), tir.Evaluate(y[0])])
     func = tir.PrimFunc([src, x.data, y.data], body)
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     assert _events(result.body, {}) == [
         ("load", "X"),
         ("commit", None),
@@ -268,6 +584,88 @@ def test_straight_line_loads_keep_precise_waits():
         ("read", "X"),
         ("wait", 0),
         ("read", "Y"),
+    ]
+
+
+@pytest.mark.parametrize("binding", ["direct", "bind", "chain", "let"])
+def test_compiler_aiu_bound_destination_drains_before_read(binding):
+    src = tir.Var("src", "handle")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    p = tir.Var("p", "handle")
+    q = tir.Var("q", "handle")
+    access = x.access_ptr("w")
+    pointer = access
+    statements = []
+    aliases = {}
+    if binding in ("bind", "chain"):
+        statements.append(tir.Bind(p, access))
+        pointer = p
+        aliases["p"] = "X"
+        if binding == "chain":
+            statements.append(tir.Bind(q, p))
+            pointer = q
+            aliases["q"] = "X"
+    elif binding == "let":
+        pointer = p
+        aliases["p"] = "X"
+    load = _load(x, src, pointer=pointer)
+    if binding == "let":
+        load = tir.Evaluate(tir.Let(p, access, load.value))
+    statements += [load, tir.Evaluate(x[0])]
+    func = tir.PrimFunc([src, x.data], tir.SeqStmt(statements))
+    result = _inject(func)
+    assert _events(result.body, {"aliases": aliases}) == [
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("read", "X"),
+    ]
+
+
+def test_compiler_aiu_rebound_destination_conservatively_drains():
+    src = tir.Var("src", "handle")
+    x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
+    p = tir.Var("p", "handle")
+    body = tir.SeqStmt(
+        [
+            tir.Bind(p, x.access_ptr("w")),
+            _load(x, src, pointer=p),
+            tir.Evaluate(x[0]),
+            tir.Bind(p, y.access_ptr("w")),
+            _load(y, src, pointer=p),
+            tir.Evaluate(y[0]),
+        ]
+    )
+    func = tir.PrimFunc([src, x.data, y.data], body)
+    result = _inject(func)
+    assert _events(result.body, {}) == [
+        ("load", "X"),
+        ("commit", None),
+        ("wait", 0),
+        ("read", "X"),
+        ("load", "Y"),
+        ("commit", None),
+        ("wait", 0),
+        ("read", "Y"),
+    ]
+
+
+@pytest.mark.parametrize("consumer", ["read", "release"])
+def test_unknown_aiu_destination_conservatively_drains(consumer):
+    src = tir.Var("src", "handle")
+    unknown = tir.Var("unknown", "handle")
+    x = tir.decl_buffer((128,), "uint8", name="X", scope="shared")
+    barrier = tir.decl_buffer((1,), "uint64", name="barrier", scope="shared.barrier")
+    op_name = "tirx.ptx_arrive_barrier"
+    access = tir.Evaluate(x[0]) if consumer == "read" else _release(op_name, barrier)
+    body = tir.SeqStmt([_load(x, src, pointer=unknown), access])
+    func = tir.PrimFunc([src, unknown, x.data, barrier.data], body)
+    result = _inject(func)
+    assert _events(result.body, {}) == [
+        ("load", "unknown"),
+        ("commit", None),
+        ("wait", 0),
+        ("read", "X") if consumer == "read" else ("release", op_name),
     ]
 
 
@@ -289,7 +687,7 @@ def test_prefetch_loop_preserves_incoming_dependencies(conditional_reload, drain
     if nested:
         loop = tir.For(tir.Var("j", "int32"), 0, 2, tir.ForKind.SERIAL, loop)
     func = tir.PrimFunc([src, condition, x.data, y.data, z.data], tir.SeqStmt([_load(x, src), _load(z, src), loop, tir.Evaluate(z[0])]))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for enabled in (False, True):
         events = _events(result.body, {"condition": enabled})
         # The unrelated newer Z group may remain in flight on straight-line
@@ -378,7 +776,7 @@ def test_incoming_wait_coverage(pattern, covered, nested):
     if nested:
         loop = tir.For(tir.Var("outer", "int32"), 0, 2, tir.ForKind.SERIAL, loop)
     func = tir.PrimFunc([src, condition, extent, x.data, z.data], tir.SeqStmt([_load(x, src), loop]))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     # Check placement, not just the total count: independent work must stay
     # before the existing wait, and a later wait cannot protect an earlier use.
     prefix = []
@@ -423,7 +821,7 @@ def test_incoming_wait_coverage_is_per_group(unsafe_newest):
         tir.SeqStmt([tir.Evaluate(first[0]), _wait(), tir.Evaluate(second[0])]),
     )
     func = tir.PrimFunc([src, x.data, z.data], tir.SeqStmt([_load(x, src), _load(z, src), loop]))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     events = _events(result.body, {})
     assert events[4] == ("wait", 0 if unsafe_newest else 1), events
     assert events[5] == ("read", first.name), events
@@ -442,7 +840,7 @@ def test_explicit_wait_all_retires_completed_groups(wait_count):
     )
     body = tir.SeqStmt([_load(x, src), _wait(wait_count), _load(z, src), loop])
     func = tir.PrimFunc([src, x.data, z.data], body)
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     events = _events(result.body, {})
     assert events[5] == (("read", "X") if wait_count == 0 else ("wait", 1)), events
 
@@ -459,7 +857,7 @@ def test_commit_scope_owns_mixed_loads_and_closes_incoming_group(incoming, neste
     scope = tir.AttrStmt(tir.IntImm("int32", 0), "async_commit_queue_scope", 0, loads)
     statements = ([_load(r, src, caller=True)] if incoming else []) + [scope, _load(y, src)]
     func = tir.PrimFunc([src, condition, r.data, a.data, x.data, y.data], tir.SeqStmt(statements))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for value in (False, True):
         expected = [("load", "R")] if incoming else []
         expected += [("load", "A")]
@@ -497,7 +895,7 @@ def test_mixed_aiu_groups_wait_before_use(pattern, load_count):
         statements = [tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, body)]
     statements.extend([_commit(), _wait(), tir.Evaluate(a[0])])
     func = tir.PrimFunc([src, condition, inner, a.data, x.data, y.data], tir.SeqStmt(statements))
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for enabled, nested_enabled in product((False, True), repeat=2):
         events = _events(result.body, {"condition": enabled, "inner": nested_enabled})
         open_group = set()
@@ -587,7 +985,7 @@ def test_existing_async_scope_owns_branch_commit(scope, scope_inside_branch, nes
             branch = tir.For(tir.Var("i", "int32"), 0, 2, tir.ForKind.SERIAL, branch)
         body = tir.AttrStmt(tir.IntImm("int32", 0), scope, 0, branch)
     func = tir.PrimFunc([src, condition, shared.data], body)
-    result = tilelang.ppu.transform.InjectAIUSyncBarrier()(tvm.IRModule({"main": func}))["main"]
+    result = _inject(func)
     for condition_value in (False, True):
         events = _events(result.body, {"condition": condition_value})
         expected = [("load", "X")] if condition_value else []
@@ -602,7 +1000,7 @@ def test_existing_async_scope_owns_branch_commit(scope, scope_inside_branch, nes
 
 @pytest.mark.parametrize("num_stages", [2, 3])
 @pytest.mark.parametrize("block_m", [16, 32])
-def test_pipeline_aiu_loads_retain_group_ownership(monkeypatch, num_stages, block_m):
+def test_pipeline_aiu_loads_retain_async_release_ownership(monkeypatch, num_stages, block_m):
     @T.prim_func
     def kernel(
         A: T.Tensor((block_m, 256), T.float16),
@@ -627,14 +1025,14 @@ def test_pipeline_aiu_loads_retain_group_ownership(monkeypatch, num_stages, bloc
         run_pass = original_factory()
 
         def check(mod):
-            loads, commits, partial_warp_guards = [], [], []
+            loads, releases, partial_warp_guards = [], [], []
 
             def collect(node):
                 if isinstance(node, tir.Call):
                     if node.op.name == "tl.ppu_aiu_load":
                         loads.append(node)
-                    elif node.op.name == "tirx.ptx_commit_group":
-                        commits.append(node)
+                    elif node.op.name == "tl.ptx_cp_async_barrier_noinc":
+                        releases.append(node)
                 elif (
                     isinstance(node, tir.IfThenElse)
                     and isinstance(node.condition, tir.LT)
@@ -645,13 +1043,11 @@ def test_pipeline_aiu_loads_retain_group_ownership(monkeypatch, num_stages, bloc
 
             for func in mod.functions.values():
                 tir.stmt_functor.post_order_visit(func.body, collect)
-            assert loads and commits
+            assert loads and releases
             if block_m == 16:
                 assert partial_warp_guards, "Expected only two of four warps to load A"
             assert all(int(load.annotations.get("no_implicit_async_commit_wait", 0)) == 1 for load in loads)
             result = run_pass(mod)
-            # Check exact group boundaries, predicates and waits, rather than
-            # only checking the total number of commit sites.
             tvm.ir.assert_structural_equal(result, mod)
             checked.append(True)
             return result

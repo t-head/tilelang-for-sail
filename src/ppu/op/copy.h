@@ -77,6 +77,11 @@ std::optional<AIUWarpPartition> FindAIUWarpPartition(int swizzle_bytes,
 CopyInstSelection SelectCopyInstForLowering(const CopyNode &op,
                                             const CopyAnalysisContext &ctx);
 
+// Check known transaction constraints, including explicitly annotated layouts.
+bool PPUWSCopyRequiresSynchronousCPAsync(
+    const CopyNode &op, int producer_threads,
+    const Map<Var, Layout> &annotated_layouts);
+
 } // namespace ppu
 } // namespace tl
 } // namespace tvm

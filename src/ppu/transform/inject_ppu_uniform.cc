@@ -16,7 +16,6 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
-#include <vector>
 
 #include "ppu/op/builtin.h"
 
@@ -33,6 +32,7 @@ static constexpr int kWarpSize = 32;
  *        warp-level predicate rewriting.
  */
 struct CompareInfo {
+  PrimExpr original_lhs;
   /*! \brief The "base" expression involving the thread variable. */
   PrimExpr base;
   /*! \brief Right-shift amount already applied (base = orig >> shift_amount).
@@ -139,23 +139,13 @@ static int ExtractBaseAndShift(const PrimExpr &expr, const VarNode *thread_var,
 
   // FloorDiv(base, const) where const is power of 2
   if (const auto *fdiv = expr.as<FloorDivNode>()) {
-    if (const auto *imm = fdiv->b.as<IntImmNode>()) {
-      int64_t divisor = imm->value;
-      if (divisor > 0 && (divisor & (divisor - 1)) == 0) {
-        // divisor is a power of 2
-        int shift = 0;
-        int64_t tmp = divisor;
-        while (tmp > 1) {
-          shift++;
-          tmp >>= 1;
-        }
-        // Recurse on the numerator
-        PrimExpr inner_base;
-        int inner_shift = ExtractBaseAndShift(fdiv->a, thread_var, &inner_base);
-        if (inner_shift >= 0) {
-          *out_base = inner_base;
-          return inner_shift + shift;
-        }
+    int shift;
+    if (is_const_power_of_two_integer(fdiv->b, &shift)) {
+      PrimExpr inner_base;
+      int inner_shift = ExtractBaseAndShift(fdiv->a, thread_var, &inner_base);
+      if (inner_shift >= 0) {
+        *out_base = inner_base;
+        return inner_shift + shift;
       }
     }
   }
@@ -264,6 +254,7 @@ static bool MatchWarpAlignedCompare(const PrimExpr &expr,
   if (shift_amount < 5 && rhs_val % (1LL << (5 - shift_amount)) != 0)
     return false;
 
+  info->original_lhs = lhs;
   info->base = base;
   info->shift_amount = shift_amount;
   info->rhs = rhs_val;
@@ -280,8 +271,7 @@ static bool MatchWarpAlignedCompare(const PrimExpr &expr,
  * - If shift_amount < 5: ppu_to_uniform_b32(base >> 5)
  *   OP (rhs / (32/2^shift_amount))
  */
-static PrimExpr RewriteToWarpPredicate(const PrimExpr &original_lhs,
-                                       const CompareInfo &info) {
+static PrimExpr RewriteToWarpPredicate(const CompareInfo &info) {
   DataType dtype = DataType::Int(32);
   PrimExpr scalar_expr;
   int64_t new_rhs;
@@ -289,9 +279,9 @@ static PrimExpr RewriteToWarpPredicate(const PrimExpr &original_lhs,
   if (info.shift_amount >= 5) {
     // lhs is already warp-uniform (divided by >= 32)
     // Just wrap the already warp-uniform value.
-    PrimExpr lhs_i32 = (original_lhs.dtype() == dtype)
-                           ? original_lhs
-                           : Cast(dtype, original_lhs);
+    PrimExpr lhs_i32 = (info.original_lhs.dtype() == dtype)
+                           ? info.original_lhs
+                           : Cast(dtype, info.original_lhs);
     scalar_expr = MakePpuUniform(lhs_i32);
     new_rhs = info.rhs;
   } else {
@@ -314,64 +304,32 @@ static PrimExpr RewriteToWarpPredicate(const PrimExpr &original_lhs,
   }
 }
 
-/*!
- * \brief Flatten an And-tree into a vector of conjuncts.
- */
-static void FlattenAnd(const PrimExpr &expr, std::vector<PrimExpr> *out) {
-  if (const auto *and_node = expr.as<AndNode>()) {
-    FlattenAnd(and_node->a, out);
-    FlattenAnd(and_node->b, out);
-  } else {
-    out->push_back(expr);
-  }
-}
-
-/*!
- * \brief Rebuild a conjunction from a vector of expressions.
- */
-static PrimExpr RebuildAnd(const std::vector<PrimExpr> &parts) {
-  ICHECK(!parts.empty());
-  PrimExpr result = parts[0];
-  for (size_t i = 1; i < parts.size(); i++) {
-    result = And(result, parts[i]);
-  }
-  return result;
-}
-
-/*!
- * \brief Try to rewrite a predicate condition. Handles both single comparisons
- *        and conjunctions (And-trees).
- */
+/*! \brief Rewrite And/Or WS guards while preserving unsupported leaves. */
 static PrimExpr TryRewriteCondition(const PrimExpr &cond,
                                     const VarNode *thread_var) {
-  // Flatten the And-tree
-  std::vector<PrimExpr> conjuncts;
-  FlattenAnd(cond, &conjuncts);
-
-  bool any_changed = false;
-  std::vector<PrimExpr> new_conjuncts;
-  new_conjuncts.reserve(conjuncts.size());
-
-  for (const auto &part : conjuncts) {
-    CompareInfo info;
-    if (MatchWarpAlignedCompare(part, thread_var, &info)) {
-      // Extract the original lhs for rewriting
-      PrimExpr original_lhs;
-      if (const auto *lt = part.as<LTNode>()) {
-        original_lhs = lt->a;
-      } else if (const auto *ge = part.as<GENode>()) {
-        original_lhs = ge->a;
-      }
-      new_conjuncts.push_back(RewriteToWarpPredicate(original_lhs, info));
-      any_changed = true;
-    } else {
-      new_conjuncts.push_back(part);
+  if (const auto *and_node = cond.as<AndNode>()) {
+    PrimExpr new_a = TryRewriteCondition(and_node->a, thread_var);
+    PrimExpr new_b = TryRewriteCondition(and_node->b, thread_var);
+    if (new_a.same_as(and_node->a) && new_b.same_as(and_node->b)) {
+      return cond;
     }
+    return And(new_a, new_b);
+  }
+  if (const auto *or_node = cond.as<OrNode>()) {
+    PrimExpr new_a = TryRewriteCondition(or_node->a, thread_var);
+    PrimExpr new_b = TryRewriteCondition(or_node->b, thread_var);
+    if (new_a.same_as(or_node->a) && new_b.same_as(or_node->b)) {
+      return cond;
+    }
+    return Or(new_a, new_b);
   }
 
-  if (!any_changed)
+  CompareInfo info;
+  if (!MatchWarpAlignedCompare(cond, thread_var, &info)) {
     return cond;
-  return RebuildAnd(new_conjuncts);
+  }
+
+  return RewriteToWarpPredicate(info);
 }
 
 /*!
