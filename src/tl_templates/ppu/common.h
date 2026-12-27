@@ -582,6 +582,49 @@ template <typename T> TL_DEVICE T fast_min(T a, T b) { return b < a ? b : a; }
 
 template <> TL_DEVICE float fast_min(float a, float b) { return fminf(a, b); }
 
+TL_DEVICE float max_nan_f32(float a, float b) {
+  return isnan(a) ? a : (isnan(b) ? b : fmaxf(a, b));
+}
+
+TL_DEVICE float min_nan_f32(float a, float b) {
+  return isnan(a) ? a : (isnan(b) ? b : fminf(a, b));
+}
+
+namespace detail {
+template <typename T>
+TL_DEVICE unsigned long long pack_16bitx4(const T x, const T y, const T z,
+                                          const T w) {
+  static_assert(sizeof(T) == sizeof(unsigned short),
+                "pack_16bitx4 requires a 16-bit element type");
+  unsigned short v0, v1, v2, v3;
+  memcpy(&v0, &x, sizeof(v0));
+  memcpy(&v1, &y, sizeof(v1));
+  memcpy(&v2, &z, sizeof(v2));
+  memcpy(&v3, &w, sizeof(v3));
+  return static_cast<unsigned long long>(v0) |
+         (static_cast<unsigned long long>(v1) << 16) |
+         (static_cast<unsigned long long>(v2) << 32) |
+         (static_cast<unsigned long long>(v3) << 48);
+}
+} // namespace detail
+
+TL_DEVICE unsigned long long pack_float16x4(const half x, const half y,
+                                            const half z, const half w) {
+  return detail::pack_16bitx4(x, y, z, w);
+}
+
+TL_DEVICE unsigned long long pack_float16x4(const half_t x, const half_t y,
+                                            const half_t z, const half_t w) {
+  return detail::pack_16bitx4(x, y, z, w);
+}
+
+TL_DEVICE unsigned long long pack_bfloat16x4(const bfloat16_t x,
+                                             const bfloat16_t y,
+                                             const bfloat16_t z,
+                                             const bfloat16_t w) {
+  return detail::pack_16bitx4(x, y, z, w);
+}
+
 // --- max2 ----------------------------------------------------------------
 
 TL_DEVICE float2 max2(float2 a, float2 b) {

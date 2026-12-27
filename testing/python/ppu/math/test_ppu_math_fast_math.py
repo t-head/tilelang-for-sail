@@ -1,9 +1,10 @@
+import numpy as np
+import pytest
+import re
 import tilelang
 import tilelang.language as T
-import torch
 import tilelang.testing
-import re
-import pytest
+import torch
 
 
 def get_mathop_lines(source, mathop_name):
@@ -270,6 +271,87 @@ def test_fast_rcp_codegen_uses_approx_rcp():
     a = torch.rand((32,), device="cuda", dtype=torch.float32) + 0.25
     b = kernel(a)
     torch.testing.assert_close(b, 1.0 / a, rtol=2e-3, atol=2e-3)
+
+
+@tilelang.testing.requires_ppu
+def test_fast_rcp_native_intrinsic_edge_cases():
+    """Verify tl::fast_rcp uses PPU native __ppu_rcpf and handles edge values."""
+
+    @T.prim_func
+    def main(
+        A: T.Tensor((32,), T.float32),
+        B: T.Tensor((32,), T.float32),
+    ):
+        with T.Kernel(1, threads=32):
+            tx = T.get_thread_binding()
+            B[tx] = T.fast_rcp(A[tx])
+
+    kernel = tilelang.compile(main, out_idx=[1], target="ppu", execution_backend="tvm_ffi")
+    assert "tl::fast_rcp" in kernel.get_kernel_source()
+
+    bits = [
+        0x00000000,  # 0: +0.0 -> +inf
+        0x80000000,  # 1: -0.0 -> -inf
+        0x00000001,  # 2: +min_subnormal (2^-149) -> +inf
+        0x80000001,  # 3: -min_subnormal (-2^-149) -> -inf
+        0x00400000,  # 4: +2^-127 -> +2^127
+        0x80400000,  # 5: -2^-127 -> -2^127
+        0x00800000,  # 6: +2^-126 -> +2^126
+        0x80800000,  # 7: -2^-126 -> -2^126
+        0x3E800000,  # 8: +0.25 -> +4.0
+        0xBF800000,  # 9: -1.0 -> -1.0
+        0x3F800000,  # 10: +1.0 -> +1.0
+        0x40400000,  # 11: +3.0 -> +1/3
+        0xC0F00000,  # 12: -7.5 -> -2/15
+        0x477FE000,  # 13: +65504.0 (fp16 max)
+        0x7E800000,  # 14: +2^126 -> +2^-126
+        0xFE800000,  # 15: -2^126 -> -2^-126
+        0x7F000000,  # 16: +2^127 -> +2^-127
+        0xFF000000,  # 17: -2^127 -> -2^-127
+        0x7F7F0000,  # 18: +max_bf16 (~3.3895e38) -> finite subnormal > 0
+        0xFF7F0000,  # 19: -max_bf16 (~-3.3895e38) -> finite subnormal < 0
+        0x7F7FFFFF,  # 20: +FLT_MAX -> finite subnormal > 0
+        0xFF7FFFFF,  # 21: -FLT_MAX -> finite subnormal < 0
+        0x7F800000,  # 22: +inf -> +0.0
+        0xFF800000,  # 23: -inf -> -0.0
+        0x7FC00000,  # 24: qNaN -> NaN
+        0x3F800000,
+        0x3F800000,
+        0x3F800000,
+        0x3F800000,
+        0x3F800000,
+        0x3F800000,
+        0x3F800000,
+    ]
+    a_np = np.array(bits, dtype=np.uint32).view(np.float32)
+    a = torch.from_numpy(a_np.copy()).to(device="cuda")
+    out = kernel(a).cpu()
+    out_u32 = out.numpy().view(np.uint32)
+
+    assert int(out_u32[0]) == 0x7F800000
+    assert int(out_u32[1]) == 0xFF800000
+    assert int(out_u32[2]) == 0x7F800000
+    assert int(out_u32[3]) == 0xFF800000
+
+    assert int(out_u32[4]) == 0x7F000000
+    assert int(out_u32[5]) == 0xFF000000
+    assert int(out_u32[16]) == 0x00400000
+    assert int(out_u32[17]) == 0x80400000
+
+    normal_idx = list(range(6, 16))
+    a_norm = a.cpu()[normal_idx]
+    torch.testing.assert_close(out[normal_idx], 1.0 / a_norm, rtol=1e-6, atol=0.0)
+
+    for idx in (18, 19, 20, 21):
+        val = out[idx].item()
+        expected = 1.0 / a.cpu()[idx].item()
+        assert torch.isfinite(out[idx]) and val != 0.0
+        assert abs(val - expected) <= 1e-5 * abs(expected)
+
+    assert int(out_u32[22]) == 0x00000000
+    assert int(out_u32[23]) == 0x80000000
+
+    assert torch.isnan(out[24])
 
 
 FASTMATH_MATHOPS = [
