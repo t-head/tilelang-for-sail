@@ -18,12 +18,6 @@
     "reason": "No native PPU MMA atom for f16 accumulate: actlize mma_ppu0010.hpp:174 F16F16F16F16_TN::fma is assert(0), so 810 device-asserts; 890 is green only within the 1% mismatched-element allowance. Root cause: tilelang depends on actlize, whose PPU0010 atom is unimplemented although the SDK exposes __ppu_mma_m16n16k16_mma_f16_f16"
   },
   {
-    "file_path": "testing/python/language/test_tilelang_language_async_copy_gemm_sm80.py",
-    "test_filter": "test_copy_and_async_copy_gemm_codegen_equivalent_sm80",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_language_async_copy_gemm_sm80.py::test_copy_and_async_copy_gemm_runtime_equivalent_ppu (@requires_ppu), which passes on both boards; this CUDA-gated upstream copy is skipped here"
-  },
-  {
     "file_path": "testing/python/language/test_tilelang_language_atomic.py",
     "test_filter": "test_tma_atomic_add",
     "extra_args": [],
@@ -342,54 +336,6 @@
     "reason": "CUDA-only compiler pass test: AnnotateWarpGroupRegAlloc is built only with USE_CUDA and is absent from the PPU-only build; with requires_cuda bypassed it fails on both boards with AttributeError. Root cause: PPU has no setmaxnreg (Hopper's warpgroup register-reallocation instruction; no_set_max_nreg is a no-op)"
   },
   {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_storage_sync_is_wrapped_with_tcgen05_fences",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_lower_tmem_copy_uses_tcgen05_ld_intrin",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation for this path: CUDAPassPipelineBodyPrologue and LowerSharedTmem are CUDA-only, and T.tcgen05_gemm() is rejected on ppu targets as needing a newer architecture than ppu0010/ppu0015. Root cause: PPU cannot run this pass: LowerSharedTmem is a CUDA-pipeline lowering pass serving only Blackwell"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_lower_tmem_copy_uses_tcgen05_st_intrin",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation for this path: CUDAPassPipelineBodyPrologue and LowerSharedTmem are CUDA-only, and T.tcgen05_gemm() is rejected on ppu targets as needing a newer architecture than ppu0010/ppu0015. Root cause: PPU cannot run this pass: LowerSharedTmem is a CUDA-pipeline lowering pass serving only Blackwell"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_wait_and_arrive_are_rewritten_only_at_tmem_handoffs",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_wait_and_arrive_scan_across_neutral_statements",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_sync_boundary_stops_wait_lookahead",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_existing_manual_fences_are_not_duplicated",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_inject_tcgen05_fence.py",
-    "test_filter": "test_non_sm100_targets_are_left_untouched",
-    "extra_args": [],
-    "reason": "PPU has no counterpart implementation of InjectTcgen05Fence: neither tl.ppu._ffi_api nor tl.ppu.transform registers it, so the tcgen05 fence insertion this case asserts cannot run on PPU. Root cause: PPU cannot run this pass: InjectTcgen05Fence is a CUDA-pipeline lowering pass serving only the synchronisation fences inserted"
-  },
-  {
     "file_path": "testing/python/transform/test_tilelang_transform_lexical_alloc_scope.py",
     "test_filter": "test_lower_opaque_block_inserts_scope_for_gemm_descriptor_alloc",
     "extra_args": [],
@@ -508,24 +454,6 @@
     "test_filter": "test_plan_update_keeps_barrier_init_with_tcgen05_no_tma",
     "extra_args": [],
     "reason": "The case directly invokes CUDAPassPipelineBodyPrologue / LowerSharedBarrier, whose CUDA-only passes are not compiled into the PPU-only build. Root cause: PPU cannot run this pass: LowerSharedBarrier is a CUDA-pipeline lowering pass serving only Hopper shared-memory barrier (mbarrier) lowering; PPU has no such hardware"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_lower_shared_tmem.py",
-    "test_filter": "test_explicit_deallocate_tmem_suppresses_auto_dealloc",
-    "extra_args": [],
-    "reason": "CUDA-only lowering pass LowerSharedTmem is not compiled into the PPU-only build (tilelang.cuda._ffi_api has no attribute); confirmed with requires_cuda bypassed on 810. Root cause: PPU cannot run this pass: LowerSharedTmem is a CUDA-pipeline lowering pass serving only Blackwell tensor-memory (TMEM)"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_lower_shared_tmem.py",
-    "test_filter": "test_explicit_deallocate_only_suppresses_matching_buffer",
-    "extra_args": [],
-    "reason": "CUDA-only lowering pass LowerSharedTmem is not compiled into the PPU-only build (tilelang.cuda._ffi_api has no attribute); confirmed with requires_cuda bypassed on 810. Root cause: PPU cannot run this pass: LowerSharedTmem is a CUDA-pipeline lowering pass serving only Blackwell tensor-memory (TMEM)"
-  },
-  {
-    "file_path": "testing/python/transform/test_tilelang_transform_lower_shared_tmem.py",
-    "test_filter": "test_dealloc_before_thread_return_keeps_auto_dealloc",
-    "extra_args": [],
-    "reason": "CUDA-only lowering pass LowerSharedTmem is not compiled into the PPU-only build (tilelang.cuda._ffi_api has no attribute); confirmed with requires_cuda bypassed on 810. Root cause: PPU cannot run this pass: LowerSharedTmem is a CUDA-pipeline lowering pass serving only Blackwell tensor-memory (TMEM)"
   },
   {
     "file_path": "testing/python/transform/test_tilelang_transform_lower_tile_op.py",
@@ -6085,12 +6013,6 @@
   },
   {
     "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
-    "test_filter": "test_cast_default_unchanged",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_ppu_cast_default_unchanged.py (@requires_ppu): body verbatim, only the asserted vendor symbol is adapted to __hg_cvt_float2_to_fp8x2, which the PPU codegen emits; passes on 890 and 810; upstream CUDA copy stays skipped"
-  },
-  {
-    "file_path": "testing/python/language/test_tilelang_cast_rounding.py",
     "test_filter": "test_cast_rs_codegen",
     "extra_args": [],
     "reason": "Mirror in testing/python/ppu/language/test_ppu_cast_stochastic_rounding.py: its 32 nodes pass on 890 and 810 with this branch's stochastic-rounding lowering, a software implementation available on ppu_10 and ppu_15; the upstream copy stays skipped for its CUDA gate"
@@ -10732,30 +10654,6 @@
     "test_filter": "test_vectorized_cast_fp8[float16-float8_e5m2-__tl_cvt_half2_to_fp8x2-2]",
     "extra_args": [],
     "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_ppu_vectorized_cast.py (@requires_ppu): it carries the same-named case as a verbatim copy; the upstream case measured passing on 890 and 810 with the device gates widened; upstream CUDA copy stays skipped"
-  },
-  {
-    "file_path": "testing/python/language/test_tilelang_language_vectorized_cast.py",
-    "test_filter": "test_vectorized_cast_fp8[float32-float8_e4m3fn-__nv_cvt_float2_to_fp8x2-2]",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_ppu_vectorized_cast.py (@requires_ppu): PPU emits __hg_cvt_float2_to_fp8x2, not the NVIDIA token the upstream id names; the mirror asserts the PPU symbol and the same numeric result; e4m3fn lanes=2 passes on 890 and 810; upstream CUDA copy stays skipped"
-  },
-  {
-    "file_path": "testing/python/language/test_tilelang_language_vectorized_cast.py",
-    "test_filter": "test_vectorized_cast_fp8[float32-float8_e4m3fn-__nv_cvt_float2_to_fp8x2-4]",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_ppu_vectorized_cast.py (@requires_ppu): PPU emits __hg_cvt_float2_to_fp8x2, not the NVIDIA token the upstream id names; the mirror asserts the PPU symbol and the same numeric result; e4m3fn lanes=4 passes on 890 and 810; upstream CUDA copy stays skipped"
-  },
-  {
-    "file_path": "testing/python/language/test_tilelang_language_vectorized_cast.py",
-    "test_filter": "test_vectorized_cast_fp8[float32-float8_e5m2-__nv_cvt_float2_to_fp8x2-2]",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_ppu_vectorized_cast.py (@requires_ppu): PPU emits __hg_cvt_float2_to_fp8x2, not the NVIDIA token the upstream id names; the mirror asserts the PPU symbol and the same numeric result; e5m2 lanes=2 passes on 890 and 810; upstream CUDA copy stays skipped"
-  },
-  {
-    "file_path": "testing/python/language/test_tilelang_language_vectorized_cast.py",
-    "test_filter": "test_vectorized_cast_fp8[float32-float8_e5m2-__nv_cvt_float2_to_fp8x2-4]",
-    "extra_args": [],
-    "reason": "Covered by the PPU-specific test testing/python/ppu/language/test_tilelang_ppu_vectorized_cast.py (@requires_ppu): PPU emits __hg_cvt_float2_to_fp8x2, not the NVIDIA token the upstream id names; the mirror asserts the PPU symbol and the same numeric result; e5m2 lanes=4 passes on 890 and 810; upstream CUDA copy stays skipped"
   },
   {
     "file_path": "testing/python/language/test_tilelang_language_vectorized_cast.py",
