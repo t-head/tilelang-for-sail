@@ -2,6 +2,7 @@
 // PPU FP4 E2M1 type support for TileLang
 // Storage types, low-level conversions, wrapper structs, and pack utilities.
 
+#include "api_builtin.h"
 #include "common.h"
 
 #include <hggc_bf16.h>
@@ -286,14 +287,14 @@ TL_DEVICE float2 __tl_cvt_fp4x2_to_float2(const __hg_fp4x2_storage_t input) {
 /// @brief fp4_e2m1 -> bfloat16 (via float intermediate)
 TL_DEVICE __ppu_bfloat16
 __tl_cvt_fp4_to_bfloat16(const __hg_fp4_storage_t input) {
-  return __float2bfloat16(__tl_cvt_fp4_to_float(input));
+  return TL_PPU_FLOAT2BF16(__tl_cvt_fp4_to_float(input));
 }
 
 /// @brief fp4_e2m1x2 -> bfloat162 (via float2 intermediate)
 TL_DEVICE __ppu_bfloat162
 __tl_cvt_fp4x2_to_bfloat162(const __hg_fp4x2_storage_t input) {
   float2 f2 = __tl_cvt_fp4x2_to_float2(input);
-  return __floats2bfloat162_rn(f2.x, f2.y);
+  return TL_PPU_FLOATS2BF162_RN(f2.x, f2.y);
 }
 
 /// @brief fp4_e2m1 -> double (via float intermediate)
