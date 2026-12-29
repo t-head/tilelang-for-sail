@@ -77,6 +77,11 @@ public:
       value = prop.regsPerBlock;
       break;
     }
+    case kMultiProcessorCount: {
+      HGGC_RT_CALL(hggcDeviceGetAttribute(
+          &value, hggcDevAttrMultiProcessorCount, dev.device_id));
+      break;
+    }
     default:
       LOG(FATAL) << "Unknown attribute kind " << static_cast<int>(kind);
     }

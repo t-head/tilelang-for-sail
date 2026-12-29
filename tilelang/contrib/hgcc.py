@@ -49,9 +49,11 @@ def get_target_compute_version(target=None):
     """
     # 1. input target object
     # 2. Target.current()
-    target = target or Target.current()
-    if target and "arch" in target.attrs:
-        arch = str(target.attrs["arch"]).split("_")[1].rstrip("af")
+    target = target or Target.current(allow_none=True)
+    if target and target.kind.name == "ppu" and "arch" in target.attrs:
+        from tilelang.ppu.target import normalize_ppu_arch
+
+        arch = normalize_ppu_arch(str(target.attrs["arch"])).split("_")[1]
         if len(arch) == 2:
             major, minor = arch
             return major + "." + minor
@@ -73,7 +75,8 @@ def get_target_compute_version(target=None):
         return ppu_version_map.get(raw_version, raw_version)
 
     raise ValueError(
-        "No PPU architecture was specified or GPU detected. Specify it with a target config such as {'kind': 'ppu', 'arch': 'ppu0015'}."
+        "No PPU architecture was specified or PPU device detected. "
+        "Specify it with a target config such as {'kind': 'ppu', 'arch': 'ppu_15'} (or the ppu0015 alias)."
     )
 
 
@@ -237,7 +240,13 @@ def have_fp8(compute_version=None):
 
 
 def have_mbarrier(target=None):
-    return True
+    """Whether hardware mbarrier support is available on the target (ppu_15+)."""
+    target = target or Target.current(allow_none=True)
+    if target is not None and target.kind.name != "ppu":
+        return False
+    compute_version = get_target_compute_version(target)
+    major, minor = parse_compute_version(compute_version)
+    return major * 10 + minor >= 15
 
 
 def have_tma(target=None):
