@@ -17017,30 +17017,6 @@
   },
   {
     "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[add]",
-    "extra_args": [],
-    "reason": "Requires PPU compute ge 1.5, but have 1.0"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[fma]",
-    "extra_args": [],
-    "reason": "Requires PPU compute ge 1.5, but have 1.0"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[mul]",
-    "extra_args": [],
-    "reason": "Requires PPU compute ge 1.5, but have 1.0"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[sub]",
-    "extra_args": [],
-    "reason": "Requires PPU compute ge 1.5, but have 1.0"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
     "test_filter": "test_ppu_reduce_fp32x2[max]",
     "extra_args": [],
     "reason": "Requires PPU compute ge 1.5, but have 1.0"

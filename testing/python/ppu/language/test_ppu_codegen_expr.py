@@ -177,19 +177,12 @@ def test_ppu_f16x2_binary_ops_use_packed_helpers(dtype, operation, expected):
         compile_ppu(source, target=PPU_TARGET)
 
 
-@pytest.mark.parametrize(
-    ("operation", "packed"),
-    [("add", "add2"), ("sub", "sub2"), ("mul", "mul2"), ("fma", "fma2")],
-)
-@pytest.mark.parametrize(("arch", "uses_packed"), [("ppu_15", True), ("ppu_10", False)])
-def test_ppu_f32x2_binary_ops_use_packed_helpers_only_on_ppu0015(arch, uses_packed, operation, packed):
-    value = tirx.Var("value", "float32x2")
-    expr = {
-        "add": value + value,
-        "sub": value - value,
-        "mul": value * value,
-        "fma": value * value + value,
-    }[operation]
+@pytest.mark.parametrize("arch", ["ppu_10", "ppu_15"])
+@pytest.mark.parametrize("operation", ["add", "sub", "mul", "fma"])
+def test_ppu_f32x2_binary_ops_use_packed_helpers(arch, operation):
+    x = tirx.Var("x", "float32x2")
+    y = tirx.Var("y", "float32x2")
+    expr = {"add": x + y, "sub": x - y, "mul": x * y, "fma": x * y + x}[operation]
     target = tvm.target.Target({"kind": "ppu", "arch": arch})
-    source = _build_expr_source(expr, [value], target)
-    assert (f"tl::{packed}(" in _kernel_body(source)) is uses_packed
+    source = _build_expr_source(expr, [x, y], target)
+    assert f"tl::{operation}2(" in _kernel_body(source)
