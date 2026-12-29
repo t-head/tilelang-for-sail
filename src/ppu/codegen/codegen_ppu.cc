@@ -661,6 +661,7 @@ std::string CodeGenTileLangPPU::Finish() {
   decl_stream << "#undef alignas\n";
   decl_stream << "#define alignas _tl_orig_alignas\n";
   decl_stream << "#endif\n";
+  decl_stream << "#include <tl_templates/ppu/api_builtin.h>\n";
 
   if (need_mma_h_) {
     decl_stream << "#include <hggc_mma.h>\n";
@@ -695,15 +696,7 @@ std::string CodeGenTileLangPPU::Finish() {
   }
 
   if (need_cooperative_groups_) {
-    decl_stream << "#include <cooperative_groups.h>\n";
-    // Newer SDKs ship this header under include/sail/ with the namespace
-    // renamed to sail::cooperative_groups; alias it back so both SDK
-    // layouts compile.
-    decl_stream << "#if defined(_SAIL_COOPERATIVE_GROUPS_H_) && "
-                   "!defined(_PTG_COOPERATIVE_GROUPS_H_) && "
-                   "defined(__HGGCCC__)\n";
-    decl_stream << "namespace cooperative_groups = sail::cooperative_groups;\n";
-    decl_stream << "#endif\n";
+    decl_stream << "#include <tl_templates/ppu/cooperative_groups_compat.h>\n";
   }
 
   if (need_acrand_kernel_h_) {
@@ -1675,19 +1668,20 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
 
   // Handle conversion from bfloat16 to float32
   if (from_ty.is_bfloat16() && target_ty.is_float() && target_ty.bits() == 32) {
-    // Use __bfloat1622float2 for vectorized conversion (bfloat162 -> float2)
+    // Use TL_PPU_BF1622FLOAT2 for vectorized conversion (bfloat162 -> float2)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
-      PrintVectorizedCast("__bfloat1622float2", "__ppu_bfloat162", "float2", "",
-                          true, false);
+      PrintVectorizedCast("TL_PPU_BF1622FLOAT2", "__ppu_bfloat162", "float2",
+                          "", true, false);
       return;
     }
   }
 
   // Handle conversion from float32 to bfloat16
   if (from_ty.is_float() && from_ty.bits() == 32 && target_ty.is_bfloat16()) {
-    // Use __float22bfloat162_rn for vectorized conversion (float2 -> bfloat162)
+    // Use TL_PPU_FLOAT22BF162_RN for vectorized conversion (float2 ->
+    // bfloat162)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
-      PrintVectorizedCast("__float22bfloat162_rn", "float2", "__ppu_bfloat162",
+      PrintVectorizedCast("TL_PPU_FLOAT22BF162_RN", "float2", "__ppu_bfloat162",
                           "", false, true);
       return;
     }
@@ -2558,7 +2552,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
   } else if (op->op.same_as(tl::sync_grid())) {
     this->need_cooperative_groups_ = true;
     this->PrintIndent();
-    this->stream << "cooperative_groups::this_grid().sync();\n";
+    this->stream << "sail::cooperative_groups::this_grid().sync();\n";
   } else if (op->op.same_as(tl::sync_warp())) {
     this->PrintIndent();
     this->stream << "__syncwarp(";
@@ -2800,7 +2794,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     this->stream << "{\n";
     int cluster_scope = this->BeginScope();
     this->PrintIndent();
-    this->stream << "namespace cg = cooperative_groups;\n";
+    this->stream << "namespace cg = sail::cooperative_groups;\n";
     this->PrintIndent();
     this->stream << "cg::cluster_group cluster = cg::this_cluster();\n";
     this->PrintIndent();
