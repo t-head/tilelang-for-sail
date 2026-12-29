@@ -24,7 +24,7 @@ namespace ppu {
 
 class CodeGenTileLangPPU final : public CodeGenTileLangCBase {
 public:
-  CodeGenTileLangPPU();
+  explicit CodeGenTileLangPPU(const Target &target);
   // override behavior
   void PrintFuncPrefix(std::ostream &os) final;
   void PrintExtraAttrs(const PrimFunc &f);
@@ -105,6 +105,8 @@ private:
   // Map from tl.rng_init call to the function-scope RNG state variable name.
   std::unordered_map<const CallNode *, std::string> rng_state_name_map_;
 
+  // Whether to emit float2 arithmetic helpers.
+  bool enable_f32x2_packed_math_{false};
   // whether enable fp16
   bool enable_fp16_{false};
   // whether enable bf16

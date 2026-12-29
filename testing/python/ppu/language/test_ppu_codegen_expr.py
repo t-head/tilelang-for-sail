@@ -10,14 +10,14 @@ from tvm import tirx
 PPU_TARGET = tvm.target.Target({"kind": "ppu", "arch": "ppu_15"})
 
 
-def _build_expr_source(expr, params):
+def _build_expr_source(expr, params, target=PPU_TARGET):
     build = tvm.get_global_func("target.build.tilelang_ppu_without_compile", allow_missing=True)
     if build is None:
         pytest.skip("TileLang was built without the PPU code generator")
     func = tirx.PrimFunc(params, tirx.Evaluate(expr))
     func = func.with_attr("global_symbol", "ppu_codegen_expr")
     func = func.with_attr("calling_conv", tvm.ir.CallingConv.DEVICE_KERNEL_LAUNCH)
-    return build(tvm.IRModule({"main": func}), PPU_TARGET).inspect_source()
+    return build(tvm.IRModule({"main": func}), target).inspect_source()
 
 
 def _kernel_body(source):
@@ -175,3 +175,14 @@ def test_ppu_f16x2_binary_ops_use_packed_helpers(dtype, operation, expected):
     assert f"tl::{expected}(" in _kernel_body(source)
     with PPU_TARGET:
         compile_ppu(source, target=PPU_TARGET)
+
+
+@pytest.mark.parametrize("arch", ["ppu_10", "ppu_15"])
+@pytest.mark.parametrize("operation", ["add", "sub", "mul", "fma"])
+def test_ppu_f32x2_binary_ops_use_packed_helpers(arch, operation):
+    x = tirx.Var("x", "float32x2")
+    y = tirx.Var("y", "float32x2")
+    expr = {"add": x + y, "sub": x - y, "mul": x * y, "fma": x * y + x}[operation]
+    target = tvm.target.Target({"kind": "ppu", "arch": arch})
+    source = _build_expr_source(expr, [x, y], target)
+    assert f"tl::{operation}2(" in _kernel_body(source)

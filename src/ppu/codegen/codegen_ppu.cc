@@ -22,6 +22,7 @@
 
 #include "arith/pattern_match.h"
 #include "ppu/op/builtin.h"
+#include "ppu/target_utils.h"
 #include "tix.h"
 #include "transform/common/attr.h"
 
@@ -146,7 +147,7 @@ int GetTileLangCPAsyncTransferBytes(const CallNode *op) {
   return static_cast<int>(total_bytes);
 }
 
-bool CanEmitPackedX2Math(DataType t) {
+bool CanEmitPackedX2Math(DataType t, bool enable_f32x2) {
   int lanes = t.lanes();
   if (lanes < 2 || lanes % 2 != 0) {
     return false;
@@ -156,7 +157,7 @@ bool CanEmitPackedX2Math(DataType t) {
     return true;
   }
 
-  return false;
+  return enable_f32x2 && t.is_float() && t.bits() == 32;
 }
 
 // One-shot per-process warning that rs on PPU is a software simulation, not a
@@ -418,7 +419,12 @@ std::string GetTileLangFP4Type(DataType type) {
   return stream.str();
 }
 
-CodeGenTileLangPPU::CodeGenTileLangPPU() { restrict_keyword_ = "__restrict__"; }
+CodeGenTileLangPPU::CodeGenTileLangPPU(const Target &target) {
+  restrict_keyword_ = "__restrict__";
+  enable_f32x2_packed_math_ =
+      target->GetAttr<ffi::String>("arch").has_value() &&
+      tl::GetPPUArchInt(target) >= 10;
+}
 
 void CodeGenTileLangPPU::ReserveKeywordsAsUnique_() {
   CodeGenC::ReserveKeywordsAsUnique();
@@ -1187,7 +1193,7 @@ void CodeGenTileLangPPU::PrintVecBinaryOp(const std::string &op, DataType t,
                                           std::ostream &os) { // NOLINT(*)
   // Fast-path for packed x2 arithmetic (float32x2, bfloat16x2, float16x2).
   //
-  // For float32x2: TIX `.f32x2` instructions are available higher arch.
+  // HGCC can lower float2 helpers to scalar instructions on PPU0010.
   // For bfloat16x2 / float16x2: native packed half-precision instructions
   // (__hadd2, __hsub2, etc.) are available on PPU0010+ (bf16) / (fp16).
   // The tl::*2 C++ helpers have compile-time arch guards with scalar
@@ -1199,7 +1205,7 @@ void CodeGenTileLangPPU::PrintVecBinaryOp(const std::string &op, DataType t,
   if (lanes >= 2 && lanes % 2 == 0) {
     bool is_bf16x2 = t.is_bfloat16();
     bool is_fp16x2 = t.is_float16();
-    if (CanEmitPackedX2Math(t)) {
+    if (CanEmitPackedX2Math(t, enable_f32x2_packed_math_)) {
       std::string tl_func;
       bool use_fma = false;
       PrimExpr fma_a, fma_b, fma_c;
@@ -3681,7 +3687,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
       this->PrintType(dtype, stream);
       stream << ' ' << sret << ";\n";
       int ssa_scope = BeginScope();
-      if ((is_bf16x2 || is_fp16x2) && CanEmitPackedX2Math(dtype)) {
+      if ((is_bf16x2 || is_fp16x2) && CanEmitPackedX2Math(dtype, false)) {
         // Each 32-bit field of the carrier packs a pair of elements; apply
         // tl::clamp_symmetric2 on each field directly (<= 8 lanes) or on each
         // half of the 64-bit fields (12/16 lanes), same mapping as the binary

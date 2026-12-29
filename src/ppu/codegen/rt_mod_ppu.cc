@@ -584,7 +584,7 @@ static Map<String, runtime::FunctionInfo> ExtractFuncInfo(const IRModule &mod) {
 Module BuildTileLangPPU(IRModule mod, Target target) {
   auto dispatch = DispatchConfig::FromPassContext(target);
   bool output_ssa = false;
-  CodeGenTileLangPPU cg;
+  CodeGenTileLangPPU cg(target);
   cg.Init(output_ssa);
   cg.SetEmitLineDirectives(tl::tl_config::EmitLineDirectivesEnabled());
 

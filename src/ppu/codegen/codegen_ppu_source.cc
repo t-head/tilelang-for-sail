@@ -24,7 +24,7 @@ ffi::Module BuildTileLangPPUWithoutCompile(IRModule mod, Target target) {
            "execution_backend='tvm_ffi'";
   }
   bool output_ssa = false;
-  CodeGenTileLangPPU cg;
+  CodeGenTileLangPPU cg(target);
   cg.Init(output_ssa);
   cg.SetEmitLineDirectives(tl::tl_config::EmitLineDirectivesEnabled());
 
