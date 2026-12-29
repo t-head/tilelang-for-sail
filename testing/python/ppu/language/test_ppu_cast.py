@@ -143,6 +143,10 @@ def test_int64_to_f16_bf16_cast(src_dtype: str, dst_dtype: str, vectorized: bool
     out = torch.empty(n, dtype=getattr(torch, dst_dtype), device="cuda")
 
     kernel = _make_cast_kernel(src_dtype, dst_dtype, n, vectorized)
+    if dst_dtype == "bfloat16":
+        source = kernel.get_kernel_source()
+        assert "#include <tl_templates/ppu/api_builtin.h>" in source
+        assert "tl::cast<" in source
     kernel(x, out)
 
     got = [b & 0xFFFF for b in out.view(torch.int16).cpu().tolist()[: len(values)]]

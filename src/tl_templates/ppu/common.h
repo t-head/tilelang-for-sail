@@ -1,5 +1,7 @@
 #pragma once
 
+#include "api_builtin.h"
+
 #ifndef __HGGCCC_RTC__
 #include <cstdio>
 #include <cstdlib>
@@ -1464,9 +1466,9 @@ template <typename Dst, typename Src> TL_DEVICE Dst cast(Src x) {
     return half_t(cast<__half>(x));
   } else if constexpr (kSrcIsInt64 && std::is_same_v<Dst, __ppu_bfloat16>) {
     if constexpr (kSrcIsSigned64) {
-      return __ll2bfloat16_rn(x);
+      return TL_PPU_LL2BF16_RN(x);
     } else {
-      return __ull2bfloat16_rn(x);
+      return TL_PPU_ULL2BF16_RN(x);
     }
   } else if constexpr (kSrcIsInt64 && std::is_same_v<Dst, bfloat16_t>) {
     return bfloat16_t(cast<__ppu_bfloat16>(x));

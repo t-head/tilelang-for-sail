@@ -59,7 +59,11 @@ def atomic_add_mixed_dtype_program(N, src_dtype, dst_dtype):
 
 def run_atomic_add_mixed_dtype(N, src_dtype, dst_dtype):
     kernel = atomic_add_mixed_dtype_program(N, src_dtype, dst_dtype)
-    assert "AtomicAddx2" in kernel.get_kernel_source()
+    source = kernel.get_kernel_source()
+    assert "AtomicAddx2" in source
+    if dst_dtype == T.bfloat16:
+        assert "#include <tl_templates/ppu/api_builtin.h>" in source
+        assert "#include <tl_templates/ppu/atomic.h>" in source
 
     src = torch.arange(1, N + 1, dtype=getattr(torch, src_dtype)).cuda()
     out = torch.zeros(N, dtype=getattr(torch, dst_dtype)).cuda()
@@ -82,7 +86,11 @@ def atomic_addx2_mixed_dtype_program(M, N, block_M, block_N, src_dtype, dst_dtyp
 
 def run_atomic_addx2_mixed_dtype(M, N, block_M, block_N, src_dtype, dst_dtype):
     kernel = atomic_addx2_mixed_dtype_program(M, N, block_M, block_N, src_dtype, dst_dtype)
-    assert "AtomicAddx2" in kernel.get_kernel_source()
+    source = kernel.get_kernel_source()
+    assert "AtomicAddx2" in source
+    if dst_dtype == T.bfloat16:
+        assert "#include <tl_templates/ppu/api_builtin.h>" in source
+        assert "#include <tl_templates/ppu/atomic.h>" in source
 
     A = torch.randn(M, N, dtype=getattr(torch, src_dtype)).cuda()
     B = torch.zeros(M, N, dtype=getattr(torch, dst_dtype)).cuda()

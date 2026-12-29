@@ -3,7 +3,7 @@ testing/python/transform/test_tilelang_transform_layout_inference.py.
 
 Body and assertions are the upstream text.  Two things differ: the dialect import and the device
 gate, and the packed-conversion symbol the assertion looks for.  PPU emits
-__bfloat1622float2 over __ppu_bfloat162 for the same packed bf16x2 -> float2 conversion where
+TL_PPU_BF1622FLOAT2 over __ppu_bfloat162 for the same packed bf16x2 -> float2 conversion where
 CUDA emits tl::__tl_cvt_bf16x2_to_f32x2 over __nv_bfloat162, so the assertion names the PPU
 symbol.  The property under test -- the copy stays vectorized instead of degrading to a
 mod-threads scalar plan -- is unchanged.
@@ -61,9 +61,11 @@ def test_reducer_update_nest_plans_vectorized_shape():
     )
     src = kern.get_kernel_source()
     # The shared->fragment copy must stay vectorized: packed bf16 pairs
-    # converted with __bfloat1622float2, never one scalar (float)(...) cast
+    # converted with TL_PPU_BF1622FLOAT2, never one scalar (float)(...) cast
     # per element off a mod-threads distribution.
-    assert "__bfloat1622float2" in src, src
+    assert "#include <tl_templates/ppu/api_builtin.h>" in src, src
+    assert "TL_PPU_BF1622FLOAT2" in src, src
+    assert "__bfloat1622float2" not in src, src
 
     a = torch.randn(4, 256, dtype=torch.bfloat16, device="cuda")
     out = kern(a)
