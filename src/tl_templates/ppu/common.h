@@ -1,5 +1,7 @@
 #pragma once
 
+#include "api_builtin.h"
+
 #ifndef __HGGCCC_RTC__
 #include <cstdio>
 #include <cstdlib>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api_builtin.h"
 #include "common.h"
 #include <cute/numeric/numeric_types.hpp>
 #include <hggc_fp8.h>
@@ -168,7 +169,7 @@ TL_DEVICE __hg_fp8x2_storage_t __tl_cvt_half2_to_fp8x2(
 TL_DEVICE __hg_fp8x2_storage_t __tl_cvt_bfloat162_to_fp8x2(
     const __ppu_bfloat162 x,
     const __hg_fp8_interpretation_t fp8_interpretation) {
-  return __hg_cvt_float2_to_fp8x2(__bfloat1622float2(x), __HG_SATFINITE,
+  return __hg_cvt_float2_to_fp8x2(TL_PPU_BF1622FLOAT2(x), __HG_SATFINITE,
                                   fp8_interpretation);
 }
 
@@ -178,7 +179,8 @@ TL_DEVICE __hg_fp8x2_storage_t __tl_cvt_bfloat162_to_fp8x2(
 TL_DEVICE __ppu_bfloat162 __tl_cvt_fp8x2_to_bfloat162(
     const __hg_fp8x2_storage_t x,
     const __hg_fp8_interpretation_t fp8_interpretation) {
-  return __float22bfloat162_rn(__tl_cvt_fp8x2_to_float2(x, fp8_interpretation));
+  return TL_PPU_FLOAT22BF162_RN(
+      __tl_cvt_fp8x2_to_float2(x, fp8_interpretation));
 }
 
 // ============================================================================
@@ -208,7 +210,7 @@ TL_DEVICE __hg_fp8_storage_t __tl_cvt_half_to_fp8(
 TL_DEVICE __ppu_bfloat16
 __tl_cvt_fp8_to_bfloat16(const __hg_fp8_storage_t x,
                          const __hg_fp8_interpretation_t fp8_interpretation) {
-  return __float2bfloat16(
+  return TL_PPU_FLOAT2BF16(
       __half2float(__tl_cvt_fp8_to_half(x, fp8_interpretation)));
 }
 
