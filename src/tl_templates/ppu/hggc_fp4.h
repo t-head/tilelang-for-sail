@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api_builtin.h"
 #include "common.h"
 
 // Fp4 Support
@@ -526,14 +527,14 @@ TL_DEVICE __hg_fp4x2_storage_t __tl_cvt_double2_to_fp4x2(const double2 src) {
 // fp4_e2m1 -> bfloat16
 TL_DEVICE __ppu_bfloat16
 __tl_cvt_fp4_to_bfloat16(const __hg_fp4_storage_t src) {
-  return __float2bfloat16(__tl_cvt_fp4_to_float(src));
+  return TL_PPU_FLOAT2BF16(__tl_cvt_fp4_to_float(src));
 }
 
 // fp4_e2m1x2 -> bfloat162
 TL_DEVICE __ppu_bfloat162
 __tl_cvt_fp4x2_to_bfloat162(const __hg_fp4x2_storage_t src) {
   float2 tmp = __tl_cvt_fp4x2_to_float2(src);
-  return __floats2bfloat162_rn(tmp.x, tmp.y);
+  return TL_PPU_FLOATS2BF162_RN(tmp.x, tmp.y);
 }
 
 // bfloat16 -> fp4_e2m1
