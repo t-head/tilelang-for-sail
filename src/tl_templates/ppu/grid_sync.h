@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cooperative_groups.h>
+#include "cooperative_groups_compat.h"
 #include <hggc/atomic>
 
 namespace tl {
@@ -8,11 +8,11 @@ namespace tl {
 __device__ __forceinline__ void sync_grid() {
 #if defined(_HCG_VER) && _HCG_VER == 1001 && defined(_HCG_ABI_VER) &&          \
     _HCG_ABI_VER == 1
-  auto grid = cooperative_groups::this_grid();
+  auto grid = sail::cooperative_groups::this_grid();
   if (!grid.is_valid()) {
     __trap();
   }
-  auto *workspace = cooperative_groups::_hcg_impl::get_grid_ws_ptr();
+  auto *workspace = sail::cooperative_groups::_hcg_impl::get_grid_ws_ptr();
 
   __barrier_sync(0);
   if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) {
@@ -33,7 +33,7 @@ __device__ __forceinline__ void sync_grid() {
   }
   __barrier_sync(0);
 #else
-  cooperative_groups::this_grid().sync();
+  sail::cooperative_groups::this_grid().sync();
 #endif
 }
 

@@ -1,11 +1,14 @@
 #pragma once
 
+#include "api_builtin.h"
+
 #ifndef __HGGCCC_RTC__
 #include <hggc_runtime.h>
 #endif
 
 #include <cutlass/numeric_types.h>
 #include <hggc/atomic>
+#include <hggc_bf16.h>
 #include <hggc_fp16.h>
 
 using cutlass::bfloat16_t;
@@ -43,7 +46,7 @@ template <> TL_DEVICE half hggc_cast<half, float>(float val) {
 
 template <>
 TL_DEVICE __ppu_bfloat16 hggc_cast<__ppu_bfloat16, float>(float val) {
-  return __float2bfloat16(val);
+  return TL_PPU_FLOAT2BF16(val);
 }
 
 // Helpers for atomic operations
@@ -396,10 +399,10 @@ TL_DEVICE __ppu_bfloat162 ToBfloat162(__ppu_bfloat162 val) { return val; }
 
 // fp32 source: convert (round-to-nearest) instead of reinterpreting
 TL_DEVICE __ppu_bfloat162 ToBfloat162(float2 val) {
-  return __float22bfloat162_rn(val);
+  return TL_PPU_FLOAT22BF162_RN(val);
 }
 TL_DEVICE __ppu_bfloat162 ToBfloat162(const float *val) {
-  return __float22bfloat162_rn(make_float2(val[0], val[1]));
+  return TL_PPU_FLOAT22BF162_RN(make_float2(val[0], val[1]));
 }
 TL_DEVICE __ppu_bfloat162 ToBfloat162(float *val) {
   return ToBfloat162(static_cast<const float *>(val));

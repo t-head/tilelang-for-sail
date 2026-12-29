@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api_builtin.h"
 #include "hggc_bf16_wrapper.h"
 #include <hggc_fp16.h>
 
@@ -7,12 +8,12 @@ namespace ppu_bf16 {
 
 #ifdef ENABLE_BF16
 inline __device__ float2 bf1622float2(const __ppu_bfloat162 val) {
-  return __bfloat1622float2(val);
+  return TL_PPU_BF1622FLOAT2(val);
 }
 
 inline __device__ int16_t bf1622int16(__ppu_bfloat162 val) {
-  val = __hmin2(val, make_bfloat162(127., 127.));
-  val = __hmax2(val, make_bfloat162(-128., -128.));
+  val = __hmin2(val, TL_PPU_MAKE_BF162(127., 127.));
+  val = __hmax2(val, TL_PPU_MAKE_BF162(-128., -128.));
   union {
     int8_t int8[2];
     int16_t int16;
@@ -23,11 +24,11 @@ inline __device__ int16_t bf1622int16(__ppu_bfloat162 val) {
 }
 
 inline __device__ __ppu_bfloat162 float22bf162(const float2 val) {
-  return __float22bfloat162_rn(val);
+  return TL_PPU_FLOAT22BF162_RN(val);
 }
 
 inline __device__ __ppu_bfloat162 bf162bf162(const __ppu_bfloat16 val) {
-  return __bfloat162bfloat162(val);
+  return TL_PPU_BF162BF162(val);
 }
 
 inline __device__ __ppu_bfloat162 bf16hadd2(const __ppu_bfloat162 x,
