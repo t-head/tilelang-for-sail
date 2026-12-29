@@ -31,7 +31,13 @@ only matches the m16n8-forced C layout. The verification below uses:
    instead let the first error escape untouched;
 3. the real repro: with compatibility disabled the raw LayoutConflict
    error escapes; with the default config the retry succeeds and both
-   outputs match the torch reference.
+   outputs match the torch reference;
+4. the non-invertible loop layout repro: a split accumulator store whose
+   parallel loop layout the lowering pass cannot invert (an m16n16 FullCol
+   gemm read through ``for s in range(split_store)`` with an
+   ``i + s * 8`` row offset). With compatibility disabled the Run()
+   invertibility validation rejects it with a LayoutConflictException;
+   with the default config the m16n8 retry rescues it.
 
 With block_M = 64, block_N = 16 and threads = 128 (4 warps, Square policy):
 - default: kNPerWarp = 16 -> (m_warp, n_warp) = (4, 1) ->
@@ -381,6 +387,79 @@ def test_real_layout_conflict_retry_n8_matches_reference():
     program = _reduce_conflict_program()
     kernel = tilelang.compile(program, out_idx=[2, 3])
     kernel.get_profiler().assert_allclose(_gemm_reduce_ref, atol=1e-2, rtol=1e-2)
+
+
+# ---------------------------------------------------------------------------
+# Non-invertible loop layout repro: the split accumulator store of a
+# sparse-attention backward kernel. The gemm's m16n16 warp partition
+# (BM=32, BN=64, FullCol, 256 threads -> m_warp=2) gives the C fragment a
+# thread map with a row//16 term, and the `for s in range(split_store)`
+# loop feeding C_local[i + s * 8] leaks s into that FloorDiv, so the
+# inferred loop layout is not invertible by PartitionLoop. Before the
+# Run() invertibility validation this crashed in InverseAffineIterMap past
+# the n8 retry point; now it raises a LayoutConflictException that the
+# m16n8 retry (m_warp=1, thread map free of the row//16 term) rescues.
+# ---------------------------------------------------------------------------
+
+
+def _split_store_conflict_program():
+    M, N, K = 128, 128, 128
+    BM, BN, BK = 32, 64, 32
+    split_store = 4
+
+    @T.prim_func
+    def main(
+        A: T.Tensor((M, K), "float16"),
+        B: T.Tensor((K, N), "float16"),
+        C: T.Tensor((M, N), "float32"),
+    ):
+        with T.Kernel(T.ceildiv(N, BN), T.ceildiv(M, BM), threads=256) as (bx, by):
+            A_shared = T.alloc_shared((BM, BK), "float16")
+            B_shared = T.alloc_shared((BK, BN), "float16")
+            C_local = T.alloc_fragment((BM, BN), "float32")
+            C_staged = T.alloc_shared((BM // split_store, BN), "float32")
+            T.clear(C_local)
+            for k in T.Pipelined(T.ceildiv(K, BK), num_stages=0):
+                T.copy(A[by * BM, k * BK], A_shared)
+                T.copy(B[k * BK, bx * BN], B_shared)
+                T.gemm(A_shared, B_shared, C_local, False, False, policy=T.GemmWarpPolicy.FullCol)
+            for s in range(split_store):
+                for i, j in T.Parallel(BM, BN):
+                    if i < BM // split_store:
+                        C_staged[i, j] = C_local[i + s * (BM // split_store), j]
+                T.copy(C_staged, C[by * BM + s * (BM // split_store), bx * BN])
+
+    return main
+
+
+@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu_compute_version_ge(1, 5)
+def test_split_store_loop_layout_compat_disabled_raises():
+    # With the total switch off there is no catch/retry, so the invertibility
+    # validation must reject the non-invertible loop layout with a clear
+    # LayoutConflictException instead of letting the lowering crash later.
+    program = _split_store_conflict_program()
+    with pytest.raises(Exception, match="cannot be inverted by the lowering pass"):
+        tilelang.compile(
+            program,
+            out_idx=[2],
+            pass_configs={PassConfigKey.TL_PPU_ENABLE_N8_COMPAT: False},
+        )
+
+
+@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu_compute_version_ge(1, 5)
+def test_split_store_loop_layout_retry_n8_matches_reference(monkeypatch):
+    # With default configs the LayoutConflictException feeds the m16n8 retry:
+    # the first collection runs the m16n16 partition, the retry re-runs with
+    # the forced m16n8 partition, and the kernel must compile and match the
+    # torch reference.
+    records = _spy_micro_size(monkeypatch)
+    program = _split_store_conflict_program()
+    kernel = tilelang.compile(program, out_idx=[2])
+    assert any(n_dim == 16 for _, n_dim in records), records
+    assert any(n_dim == 8 for _, n_dim in records), records
+    kernel.get_profiler().assert_allclose(_fp16_ref("float16", "float32"), atol=1e-2, rtol=1e-2)
 
 
 if __name__ == "__main__":
