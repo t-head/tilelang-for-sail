@@ -307,10 +307,14 @@ public:
     std::fill(cluster_attr_initialized_.begin(),
               cluster_attr_initialized_.end(), false);
     use_dyn_shared_memory_ = false;
+    launch_arg_count_ = num_void_args;
     for (const auto &tag : launch_param_tags) {
       if (tag == runtime::launch_param::kUseDynamicSharedMemoryTag) {
         use_dyn_shared_memory_ = true;
-        break;
+      }
+      if (tag != runtime::launch_param::kUseProgramaticDependentLaunch &&
+          tag != runtime::launch_param::kUseCooperativeLaunch) {
+        ++launch_arg_count_;
       }
     }
     launch_param_config_.Init(num_void_args, launch_param_tags);
@@ -347,8 +351,13 @@ public:
       }
     }
 
+    // Select the slot by device tag, not by handle: nullptr is the default
+    // stream.
+    const bool use_cuda_stream =
+        args.size() == launch_arg_count_ + 1 &&
+        args[launch_arg_count_].cast<int32_t>() == kDLCUDA;
     HGstream strm = static_cast<HGstream>(
-        TVMFFIEnvGetStream(static_cast<int>(DLDeviceType::kDLPPU), device_id));
+        TVMFFIEnvGetStream(use_cuda_stream ? kDLCUDA : kDLPPU, device_id));
     HGresult result;
 
     TVM_FFI_ICHECK(wl.grid_dim(0) > 0 && wl.grid_dim(1) > 0 &&
@@ -464,6 +473,7 @@ private:
   std::string func_name_;
   KernelHandles *handles_;
   runtime::LaunchParamConfig launch_param_config_;
+  int launch_arg_count_;
   bool use_dyn_shared_memory_{false};
   mutable std::array<size_t, kMaxNumPPUs> dyn_smem_last_;
   mutable std::array<bool, kMaxNumPPUs> dyn_smem_initialized_;

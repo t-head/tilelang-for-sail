@@ -251,13 +251,14 @@ def _mock_ppu_torch_execution(monkeypatch):
     return state, observed
 
 
-def _mock_prim_func(monkeypatch, params):
+def _mock_prim_func(monkeypatch, params, *, host_mapped_params=()):
     prim_func = SimpleNamespace(params=params, buffer_map={})
     monkeypatch.setattr(tvm_ffi_adapter, "retrieve_func_from_module", lambda _: prim_func)
-    monkeypatch.setattr(tvm_ffi_adapter, "get_host_mapped_params", lambda _: [])
+    monkeypatch.setattr(tvm_ffi_adapter, "get_host_mapped_params", lambda _: host_mapped_params)
 
 
-def test_tvm_ffi_ppu_binds_stream_and_restores_device(monkeypatch):
+@pytest.mark.parametrize("host_only", [False, True])
+def test_tvm_ffi_ppu_restores_device_and_binds_all_host_stream(monkeypatch, host_only):
     state, observed = _mock_ppu_torch_execution(monkeypatch)
 
     def executable(*args):
@@ -268,7 +269,7 @@ def test_tvm_ffi_ppu_binds_stream_and_restores_device(monkeypatch):
 
     param = SimpleNamespace(shape=[], dtype=SimpleNamespace(bits=32, lanes=1), torch_dtype=torch_dtype)
     params = [param, param]
-    _mock_prim_func(monkeypatch, [])
+    _mock_prim_func(monkeypatch, [], host_mapped_params=(0, 1) if host_only else ())
     adapter = TVMFFIKernelAdapter.__new__(TVMFFIKernelAdapter)
     adapter.params = params
     adapter.result_idx = []
@@ -276,43 +277,55 @@ def test_tvm_ffi_ppu_binds_stream_and_restores_device(monkeypatch):
     adapter.target = Target({"kind": "ppu", "arch": "ppu_15"})
     adapter.dynamic_symbolic_map = {}
     adapter._ffi_callee_allocated_output_abi = False
+    adapter.get_current_device_functor = lambda: lambda: torch.device("cuda", state["current"])
+    adapter.get_current_stream_functor = lambda device: lambda: torch.cuda.current_stream(device).cuda_stream
     adapter._prepare_torch_device = Mock()
     adapter._get_executable = Mock(return_value=executable)
 
     func = adapter._convert_torch_func()
-    inputs = [_FakeTensor("cuda:1"), _FakeTensor("cuda:1")]
-    assert func(*inputs) == []
+    input_device = "cpu" if host_only else "cuda:1"
+    assert func(_FakeTensor(input_device), _FakeTensor(input_device)) == []
 
-    assert observed["calls"] == [(1, True, 2)]
-    assert observed["raw_device"] == (adapter.target.get_target_device_type(), 1)
-    assert observed["raw_stream"] == 456
-    assert observed["stream_device"] == torch.device("cuda:1")
+    device_id = 0 if host_only else 1
+    assert observed["calls"] == [(device_id, host_only, 2)]
+    if host_only:
+        assert observed["raw_device"] == (adapter.target.get_target_device_type(), device_id)
+        assert observed["raw_stream"] == 456
+        assert observed["stream_device"] == torch.device("cuda", device_id)
+    else:
+        assert "raw_stream" not in observed
     assert state == {"current": 0, "in_raw_stream": False}
 
 
-def test_tvm_ffi_ppu_callee_allocated_output_binds_stream_and_restores_device(monkeypatch):
+@pytest.mark.parametrize("host_input", [False, True])
+def test_tvm_ffi_ppu_callee_allocated_output_keeps_device_and_anchor_contract(monkeypatch, host_input):
     state, observed = _mock_ppu_torch_execution(monkeypatch)
+    device_id = 0 if host_input else 1
+    src = _FakeTensor("cpu" if host_input else "cuda:1")
 
-    def executable(*args):
-        observed["calls"].append((state["current"], state["in_raw_stream"], len(args)))
+    def executable(tensor, allocator_anchor):
+        assert tensor is src
+        assert allocator_anchor.device == torch.device("cuda", device_id)
+        observed["calls"].append((state["current"], state["in_raw_stream"]))
         return "output"
 
     params = [object(), object()]
-    _mock_prim_func(monkeypatch, params)
+    _mock_prim_func(monkeypatch, params, host_mapped_params=(0,) if host_input else ())
     adapter = TVMFFIKernelAdapter.__new__(TVMFFIKernelAdapter)
     adapter.params = params
     adapter.result_idx = [1]
     adapter.ir_module = object()
     adapter.target = Target({"kind": "ppu", "arch": "ppu_15"})
+    adapter.get_current_device_functor = lambda: lambda: torch.device("cuda", state["current"])
     adapter._prepare_torch_device = Mock()
     adapter._get_executable = Mock(return_value=executable)
+    monkeypatch.setattr(torch, "empty", lambda size, *, device: _FakeTensor(device))
 
     func = adapter._convert_ffi_callee_allocated_output_func()
-    assert func(_FakeTensor("cuda:1")) == "output"
+    assert func(src) == "output"
 
-    assert observed["calls"] == [(1, True, 2)]
-    assert observed["raw_device"] == (adapter.target.get_target_device_type(), 1)
-    assert observed["raw_stream"] == 456
+    assert observed["calls"] == [(device_id, False)]
+    assert "raw_stream" not in observed
     assert state == {"current": 0, "in_raw_stream": False}
 
 

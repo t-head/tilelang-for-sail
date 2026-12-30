@@ -10,6 +10,6 @@ Manifest requirements:
 - repeated configure is a no-op;
 - partial, mixed, or unexpected source states fail without `force` or automatic reverse.
 
-`common/` contains target-neutral backports. `ppu/` contains the additive PPU device ABI and Torch stream compatibility changes. `ppu/0003-torch-cuda-stream-compat.patch` is guarded by `TILELANG_PPU_KDLCUDA_STREAM_REDIRECT`, which is enabled only for PPU-only builds, so switching `USE_PPU` or `USE_CUDA` does not leave stale stream redirection active.
+`common/` contains target-neutral backports. `ppu/` contains the PPU device ABI patches. Torch stream compatibility is handled at PPU launch, not through a TVM-FFI redirect. Use clean pinned dependency sources when upgrading; the device-type patch does not migrate previously patched headers.
 
 The patch files are included in source distributions through the existing `cmake/**` packaging rule. Builds without `.git` metadata use file hashes rather than repository commit checks.

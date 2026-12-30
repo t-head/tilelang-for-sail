@@ -174,7 +174,9 @@ cmake --build build -j$(nproc)
 
 If the HGGC SDK is not found under `PPU_SDK_ROOT`, only source-only code is built. To compile and execute kernels, install the SDK and set `PPU_SDK_ROOT` explicitly or source its `envsetup.sh`. Runtime builds require `hggc.h`, `libhggc.so`, and `libhggcrt1.so`; an explicitly provided invalid SDK path fails during configure.
 
-The checked-in patches under `cmake/patches/tvm/` are applied before TVM is configured. They are version- and hash-checked, idempotent, and recorded in `cmake/patches/tvm/manifest.json`. Source distributions without `.git` metadata are supported. PPU's `kDLCUDA` stream compatibility redirect is enabled only for `USE_PPU=ON` with `USE_CUDA=OFF`, so it does not affect other backends or PPU+CUDA builds.
+The checked-in patches under `cmake/patches/tvm/` are applied before TVM is configured. They are version- and hash-checked, idempotent, and recorded in `cmake/patches/tvm/manifest.json`. Source distributions without `.git` metadata are supported.
+
+When upgrading across a PPU ABI change, rebuild with clean pinned TVM, TVM-FFI, and DLPack sources. Discard the old PPU JIT cache or set `TILELANG_CACHE_DIR` to a fresh directory, and rebuild and re-export old PPU `.so` files. New TVM-FFI exports inherit the Torch stream directly from Torch device tensors without a global stream redirect.
 
 (using-existing-tvm)=
 
