@@ -12,9 +12,12 @@ byte-for-byte unchanged.
 # Same test bodies and assertions; only the dialect, the device gate and the compile
 # target are switched to PPU.  8 case(s) measured green on both boards.
 
+import pytest
+import torch
+
 import tilelang
 import tilelang.testing
-import torch
+from tilelang import tvm
 from tilelang.ppu import language as T
 
 
@@ -204,7 +207,7 @@ def test_worker_gemm_numerical():
     torch.testing.assert_close(kernel(a, b), a @ b, rtol=1e-2, atol=1e-2)
 
 
-def _non_tma_layout_kernel():
+def _non_tma_layout_kernel(row_rotation=1):
     @T.prim_func
     def kernel(
         A: T.Tensor((4, 64, 64), T.float16),
@@ -215,9 +218,8 @@ def _non_tma_layout_kernel():
             S_perm = T.alloc_shared((64, 64), T.float16)
             F = T.alloc_fragment((64, 64), T.float16)
             F_perm = T.alloc_fragment((64, 64), T.float16)
-            # Additive row rotation is not GF(2)-linear, so the layout is
-            # not TMA-expressible and the copy cannot be a TMA producer.
-            T.annotate_layout({S_perm: T.Layout((64, 64), lambda i, j: [i, (i + j) % 64])})
+            # A one-element rotation misaligns four-byte FP16 transactions in odd rows.
+            T.annotate_layout({S_perm: T.Layout((64, 64), lambda i, j: [i, (row_rotation * i + j) % 64])})
             for k in T.Pipelined(4, num_stages=2):
                 T.copy(A[k, 0, 0], S)
                 T.copy(A[k, 0, 0], S_perm)
@@ -228,6 +230,17 @@ def _non_tma_layout_kernel():
                 T.copy(F, B[k, 0, 0])
 
     return kernel
+
+
+@pytest.mark.parametrize(("row_rotation", "use_ws"), [(1, False), (8, True)])
+def test_non_tma_layout_ws_eligibility(row_rotation, use_ws):
+    target = tvm.target.Target({"kind": "ppu", "arch": "ppu_15"})
+    with tvm.transform.PassContext(opt_level=3, config={"tl.disable_aiu_lower": True}):
+        artifact = tilelang.lower(_non_tma_layout_kernel(row_rotation), target=target, enable_device_compile=False)
+    source = artifact.kernel_source
+    threads = 256 if use_ws else 128
+    assert f"__launch_bounds__({threads}, 1)" in source
+    assert ("mbarrier_cp_async_arrive_noinc" in source) == use_ws
 
 
 @tilelang.testing.requires_ppu

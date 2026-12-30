@@ -1156,7 +1156,17 @@ private:
     lower_args.target = target_;
     lower_args.thread_bounds = thread_bounds;
     lower_args.thread_index = CurrentThreadIndex();
-    lower_args.layout_map = layout_map_;
+    LayoutMap thread_layout_map = layout_map_;
+    if (!analyzer_->CanProveEqual(thread_bounds->min, 0)) {
+      for (const auto &[buffer, layout] : layout_map_) {
+        auto fragment = layout.as<Fragment>();
+        if (fragment && !fragment.value()->ThreadRange().defined()) {
+          thread_layout_map.Set(
+              buffer, fragment.value()->BindThreadRange(thread_bounds));
+        }
+      }
+    }
+    lower_args.layout_map = thread_layout_map;
     lower_args.buffer_remap = buffer_remap_;
     lower_args.bind_var_to_expr = bind_var_to_expr;
     lower_args.mbar_phase_expr = loop_mbar_phase_stack_.empty()
@@ -1246,6 +1256,11 @@ private:
 
     auto loop_layout = Downcast<Fragment>(
         op->annotations.Get(attr::kParallelLoopLayout).value());
+    Range thread_bounds = CurrentThreadBounds();
+    if (!analyzer_->CanProveEqual(thread_bounds->min, 0) &&
+        !loop_layout->ThreadRange().defined()) {
+      loop_layout = loop_layout->BindThreadRange(thread_bounds);
+    }
     // Get predicate if it exists
     Optional<PrimExpr> predicate;
     if (op->annotations.count(attr::kParallelLoopPredicate)) {

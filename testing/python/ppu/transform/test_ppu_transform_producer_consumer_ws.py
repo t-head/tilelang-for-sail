@@ -135,6 +135,52 @@ def test_tiled_ws_stage3():
 
 
 @tilelang.testing.requires_ppu
+def test_implicit_warp_query_preserves_flag_store_and_stage_values():
+    import torch
+
+    @T.prim_func
+    def main(
+        A: T.Tensor((3, 64), T.float16),
+        B: T.Tensor((3, 64), T.float16),
+        Flag: T.Tensor((1,), T.int32),
+    ):
+        with T.Kernel(1, threads=128):
+            shared = T.alloc_shared((64,), T.float16)
+            for k in T.Pipelined(3, num_stages=2):
+                T.copy(A[k, :], shared, prefer_instruction="cp_async")
+                T.copy(shared, B[k, :])
+            if T.get_warp_idx() == 0 and T.get_lane_idx() == 0:
+                Flag[0] = 7
+
+    common = {"tl.disable_aiu_lower": True}
+    enabled = _compile_tvm_ffi(
+        main,
+        {
+            **common,
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: False,
+            tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 32,
+        },
+    )
+    disabled = _compile_tvm_ffi(
+        main,
+        {
+            **common,
+            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        },
+    )
+    A = torch.randn((3, 64), dtype=torch.float16, device="cuda")
+    outputs = []
+    for kernel in (enabled, disabled):
+        B = torch.empty_like(A)
+        Flag = torch.zeros((1,), dtype=torch.int32, device="cuda")
+        kernel(A, B, Flag)
+        torch.testing.assert_close(B, A)
+        assert Flag.item() == 7
+        outputs.append(B)
+    torch.testing.assert_close(outputs[0], outputs[1])
+
+
+@tilelang.testing.requires_ppu
 # The upstream CUDA compute-version gate (eq 9, 0) is vacuous on PPU:
 # this backend always takes that branch, so the assertion below is the same one.
 def test_tiled_ws_dual_gemm_shared_accumulator_correctness():
