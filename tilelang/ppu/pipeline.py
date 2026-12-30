@@ -284,6 +284,10 @@ def PPUPassPipelineBody(mod: IRModule, target: Target) -> IRModule:
     # Transform threadblock to persistent threadblock
     mod = tilelang.ppu.transform.PersistThreadblock()(mod)
 
+    # Rebuild addresses after thread synchronization and loop restructuring.
+    if pass_ctx.config.get(tilelang.ppu.PassConfigKey.TL_PPU_LOCALIZE_LANE_INDICES, False):
+        mod = tilelang.ppu.transform.LocalizeLaneIndices()(mod)
+
     return mod
 
 

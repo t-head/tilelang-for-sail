@@ -41,6 +41,11 @@ def MarkPpuSyncCalls(have_pdl: bool = False):
     return _ffi_api.MarkPpuSyncCalls(have_pdl)  # type: ignore
 
 
+def LocalizeLaneIndices():
+    """Rebuild lane-dependent address indices inside PPU serial loops."""
+    return _ffi_api.LocalizeLaneIndices()
+
+
 def InjectPpuUniform():
     """Wrap PPU swizzled ldmatrix thread-index address arguments as uniform."""
     # PPU: call the independently registered PPU transform implementation.
@@ -89,6 +94,7 @@ __all__ = [
     "LowerLDGSTG",
     "PackSubwordWarpShuffle",
     "MarkPpuSyncCalls",
+    "LocalizeLaneIndices",
     "InjectPpuUniform",
     "InjectAIUSyncBarrier",
     "AnnotateChainedGemm",

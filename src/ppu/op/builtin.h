@@ -22,6 +22,8 @@ static constexpr const char *kPpuEnableN8Compat = "tl.ppu_enable_n8_compat";
 // 16; set by the LayoutInference retry, or manually to reproduce the fallback
 // path.
 static constexpr const char *kPpuForceGemmN8 = "tl.ppu_force_gemm_n8";
+static constexpr const char *kPpuLocalizeLaneIndices =
+    "tl.ppu_localize_lane_indices";
 static constexpr const char *kPPUCompiler = "tl.ppu_compiler";
 static constexpr const char *kPpuD2DDispatchPingPong =
     "tl.ppu.d2d_dispatch_pingpong";
@@ -31,6 +33,7 @@ static constexpr const char *kPpuTbPerCu = "tl.ppu.tb_per_cu";
 TVM_DLL const Op &tix_ldmatrix_b8();
 TVM_DLL const Op &tix_ldmatrix_swzl();
 TVM_DLL const Op &ppu_to_uniform_b32();
+TVM_DLL const Op &ppu_read_laneid();
 /*!
  * \brief AIU global-to-shared byte copy.
  *
