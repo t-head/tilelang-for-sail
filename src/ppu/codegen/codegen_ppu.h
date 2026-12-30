@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "ppu/op/cache_policy.h"
 #include "target/source/codegen_c.h"
 
 namespace tvm {
@@ -62,6 +63,9 @@ public:
   void VisitStmt_(const EvaluateNode *op) final;
   void VisitStmt_(const AllocBufferNode *op) final;
   void VisitStmt_(const AttrStmtNode *op) final;
+  void VisitStmt_(const IfThenElseNode *op) final;
+  void VisitStmt_(const BindNode *op) final;
+  void VisitExpr_(const LetNode *op, std::ostream &os) final;
   void VisitExpr_(const BufferLoadNode *op, std::ostream &os) final;
   void VisitStmt_(const BufferStoreNode *op) final;
 
@@ -168,8 +172,22 @@ private:
   int32_t GetWmmaFragmentSize(const std::string &scope, const VarNode *variable,
                               int32_t size);
 
-  std::vector<std::string> eviction_policy_names_ = {
-      "EVICT_NORMAL", "EVICT_FIRST", "EVICT_LAST"};
+  // Scoped cache policies active for global buffer variables.
+  std::unordered_map<Var, tvm::tl::ppu::LoadCachePolicy,
+                     tvm::ffi::ObjectPtrHash, tvm::ffi::ObjectPtrEqual>
+      load_cache_policy_;
+  std::unordered_map<Var, tvm::tl::ppu::StoreCachePolicy,
+                     tvm::ffi::ObjectPtrHash, tvm::ffi::ObjectPtrEqual>
+      store_cache_policy_;
+  std::unique_ptr<arith::Analyzer> analyzer_;
+  arith::Analyzer *GetAnalyzer();
+  std::string GetBufferBasePtr(DataType elem_dtype, const BufferNode *buffer,
+                               bool is_const);
+  bool IsGlobalBuffer(const Buffer &buffer) const;
+  tvm::tl::ppu::LoadCachePolicy
+  GetActiveLoadCachePolicy(const Var &buffer_var) const;
+  tvm::tl::ppu::StoreCachePolicy
+  GetActiveStoreCachePolicy(const Var &buffer_var) const;
   std::unordered_set<std::string> bf16_supported_ops_ = {
       "bf1622float2", "bf1622int16", "float22bf162", "bf162bf162"};
 };

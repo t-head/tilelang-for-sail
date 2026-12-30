@@ -21,6 +21,16 @@ def LowerL2PersistentCache():
     return lambda f: f
 
 
+def LegalizePPUCachedMemory():
+    """Legalize PPU explicit cached global load/store bounds and access pointers."""
+    return _ffi_api.LegalizePPUCachedMemory()  # type: ignore
+
+
+def SanitizePPUCachedVectorizedLoops():
+    """Scalarize vectorized loops whose PPU cached loads cannot vectorize contiguously."""
+    return _ffi_api.SanitizePPUCachedVectorizedLoops()  # type: ignore
+
+
 def LowerLDGSTG():
     """Lower Ramp-based global memory load/store to ldg/stg intrinsics."""
     # PPU: call the independently registered PPU transform implementation.
@@ -82,6 +92,7 @@ def PersistThreadblock():
 __all__ = [
     "InjectAIUSyncBarrier",
     "InjectPpuUniform",
+    "LegalizePPUCachedMemory",
     "LowerL2PersistentCache",
     "LowerLDGSTG",
     "LowerL2Persistent",
@@ -91,4 +102,5 @@ __all__ = [
     "MarkPpuSyncCalls",
     "PersistThreadblock",
     "ReorderAIULoads",
+    "SanitizePPUCachedVectorizedLoops",
 ]

@@ -15,6 +15,7 @@
 #include "op/builtin.h"
 #include "op/utils.h"
 #include "ppu/layout/ppu_gemm_layouts.h"
+#include "ppu/op/cache_policy.h"
 #include "ppu/op/copy.h"
 #include "transform/common/loop_fusion_utils.h"
 #include "transform/loop_partition.h"
@@ -24,6 +25,7 @@
 #include <tvm/tirx/analysis.h>
 #include <tvm/tirx/builtin.h>
 #include <tvm/tirx/op.h>
+#include <tvm/tirx/op_attr_types.h>
 #include <tvm/tirx/stmt_functor.h>
 #include <tvm/tirx/transform.h>
 
@@ -88,6 +90,60 @@ bool GetIsAsyncCopy(const CopyNode &op) {
 
 bool GetNoImplicitAsyncCommitWait(const CopyNode &op) {
   return GetBoolAnnotation(op, attr::kAsyncCopyNoImplicitCommitWait);
+}
+
+ppu::LoadCachePolicy GetLoadCachePolicy(const CopyNode &op) {
+  if (auto val = op.annotations.Get(ppu::kLoadCachePolicyAttr)) {
+    auto str = ppu::TryExtractStringAnnotation(val.value());
+    ICHECK(str.has_value()) << "load_cache_policy annotation must be a string";
+    auto parsed = ppu::TryParseLoadCachePolicy(*str);
+    ICHECK(parsed.has_value()) << "Unsupported load_cache_policy: " << *str;
+    return *parsed;
+  }
+  return ppu::LoadCachePolicy::kNone;
+}
+
+ppu::StoreCachePolicy GetStoreCachePolicy(const CopyNode &op) {
+  if (auto val = op.annotations.Get(ppu::kStoreCachePolicyAttr)) {
+    auto str = ppu::TryExtractStringAnnotation(val.value());
+    ICHECK(str.has_value()) << "store_cache_policy annotation must be a string";
+    auto parsed = ppu::TryParseStoreCachePolicy(*str);
+    ICHECK(parsed.has_value()) << "Unsupported store_cache_policy: " << *str;
+    return *parsed;
+  }
+  return ppu::StoreCachePolicy::kNone;
+}
+
+std::optional<int64_t> GetAiuPrefetchBytes(const CopyNode &op) {
+  if (auto val = op.annotations.Get(ppu::kAiuPrefetchAttr)) {
+    const auto *int_val = val->as<IntImmNode>();
+    ICHECK(int_val) << "aiu_prefetch annotation must be a compile-time integer";
+    ICHECK(ppu::IsValidAiuPrefetchBytes(int_val->value))
+        << "aiu_prefetch must be 0, 64, 128, or 256, got " << int_val->value;
+    return int_val->value;
+  }
+  return std::nullopt;
+}
+
+Stmt WrapWithCachePolicyAttrs(const CopyNode &op, const LowerArgs &lower_args,
+                              Stmt stmt) {
+  auto load_policy = GetLoadCachePolicy(op);
+  auto store_policy = GetStoreCachePolicy(op);
+  if (store_policy != ppu::StoreCachePolicy::kNone) {
+    Buffer physical_dst = lower_args.buffer_remap.count(op.dst)
+                              ? lower_args.buffer_remap.at(op.dst)
+                              : op.dst;
+    stmt = AttrStmt(physical_dst->data, ppu::kAttrStoreCachePolicy,
+                    StringImm(ppu::StoreCachePolicyName(store_policy)), stmt);
+  }
+  if (load_policy != ppu::LoadCachePolicy::kNone) {
+    Buffer physical_src = lower_args.buffer_remap.count(op.src)
+                              ? lower_args.buffer_remap.at(op.src)
+                              : op.src;
+    stmt = AttrStmt(physical_src->data, ppu::kAttrLoadCachePolicy,
+                    StringImm(ppu::LoadCachePolicyName(load_policy)), stmt);
+  }
+  return stmt;
 }
 
 constexpr int kPPUAsyncCopyMinTransferBits = 32;
@@ -535,6 +591,19 @@ Stmt Copy::Lower(const CopyNode &op, const LowerArgs &lower_args,
                  arith::Analyzer *analyzer) {
   auto copy_inst = SelectInst(op, lower_args.target, lower_args.layout_map,
                               analyzer, /*buffer_oob=*/false);
+  if (auto evict = op.annotations.Get(ppu::kEvictionPolicyAttr)) {
+    const auto *int_val = evict->as<IntImmNode>();
+    if (int_val != nullptr && int_val->value != 0 &&
+        GetLoadCachePolicy(op) == ppu::LoadCachePolicy::kNone &&
+        GetStoreCachePolicy(op) == ppu::StoreCachePolicy::kNone) {
+      LOG(WARNING)
+          << "T.copy eviction_policy=" << int_val->value
+          << " (CUDA TMA hint) is ignored on PPU for src=" << op.src->name
+          << ", dst=" << op.dst->name
+          << ". Specify load_cache_policy and/or store_cache_policy for "
+             "explicit PPU cache control.";
+    }
+  }
   if (op.dst_block.defined()) {
     LOG(FATAL) << "T.copy with dst_block requires ppu0015+ cluster-copy/TMA, "
                << "but PPU only supports ppu0010/ppu0015. Got target="
@@ -617,20 +686,24 @@ Stmt Copy::LowerCPAsync(const CopyNode &op, const LowerArgs &lower_args,
                   << "), no_implicit_async_commit_wait="
                   << no_implicit_commit_wait
                   << ", is_async_copy=" << GetIsAsyncCopy(op);
+    if (GetIsAsyncCopy(op)) {
+      LOG(FATAL) << "Explicit T.async_copy requires cp.async lowering, "
+                    "but no eligible global->shared store was rewritten "
+                    "(src="
+                 << op.src->name << ", dtype=" << op.src->dtype
+                 << ", dst=" << op.dst->name << ").";
+    }
     if (no_implicit_commit_wait) {
       DLOG(WARNING)
           << "Pipeline-managed async copy fallback to normal copy because "
              "cp.async rewrite found no eligible global->shared store.";
-      return lowered_loop;
-    }
-    if (explicit_async_semantics) {
-      LOG(FATAL) << "Explicit async copy semantics require cp.async lowering, "
-                    "but no eligible global->shared store was rewritten.";
+      return WrapWithCachePolicyAttrs(op, lower_args, lowered_loop);
     }
     DLOG(WARNING) << "Fallback to normal copy because cp.async rewrite found "
                      "no eligible global->shared store.";
     return LowerNormal(op, lower_args, analyzer);
   }
+  cp_async_loop = WrapWithCachePolicyAttrs(op, lower_args, cp_async_loop);
   if (no_implicit_commit_wait) {
     return cp_async_loop;
   }
@@ -644,7 +717,8 @@ Stmt Copy::LowerCPAsync(const CopyNode &op, const LowerArgs &lower_args,
 
 Stmt Copy::LowerNormal(const CopyNode &op, const LowerArgs &lower_args,
                        arith::Analyzer *analyzer) {
-  return tl::LowerNormalCopy(op, lower_args, analyzer);
+  return WrapWithCachePolicyAttrs(
+      op, lower_args, tl::LowerNormalCopy(op, lower_args, analyzer));
 }
 
 Stmt Copy::LowerLDSM(const CopyNode &op, const LowerArgs &lower_args,
@@ -1190,6 +1264,9 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
   Array<Range> global_range = op.src_range;
   Array<Range> shared_range = op.dst_range;
 
+  auto load_policy = GetLoadCachePolicy(op);
+  auto aiu_prefetch_opt = GetAiuPrefetchBytes(op);
+  int64_t aiu_prefetch_bytes = aiu_prefetch_opt.value_or(128);
   bool explicit_aiu = false;
   if (auto prefer = op.annotations.Get("prefer_instruction")) {
     if (auto str = prefer->as<StringImmNode>()) {
@@ -1199,6 +1276,12 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
   auto fallback_to_normal = [&](const std::string &reason) {
     if (explicit_aiu) {
       LOG(FATAL) << "T.copy prefer_instruction=\"aiu\" could not be honored: "
+                 << reason << ", src=" << op.src->name
+                 << ", dst=" << op.dst->name;
+    }
+    if (aiu_prefetch_opt.has_value()) {
+      LOG(FATAL) << "T.copy aiu_prefetch=" << *aiu_prefetch_opt
+                 << " could not be honored because AIU lowering fell back: "
                  << reason << ", src=" << op.src->name
                  << ", dst=" << op.dst->name;
     }
@@ -1478,6 +1561,17 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
     annotations.Set(attr::kAsyncCopyNoImplicitCommitWait,
                     IntImm(DataType::Int(32), 1));
   }
+  if (aiu_prefetch_opt.has_value()) {
+    annotations.Set(kAiuPrefetchAttr,
+                    IntImm(DataType::Int(32), aiu_prefetch_bytes));
+  }
+  if (load_policy != LoadCachePolicy::kNone) {
+    ICHECK(IsAiuSupportedLoadCachePolicy(load_policy))
+        << "Unsupported AIU load_cache_policy: "
+        << LoadCachePolicyName(load_policy);
+    annotations.Set(kAiuCacheOpAttr,
+                    StringImm(LoadCachePolicyName(load_policy)));
+  }
 
   std::vector<Stmt> load_stmts;
   load_stmts.reserve(partition->blocks_per_warp);
@@ -1520,7 +1614,7 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
     PrimExpr coord_1_rows = compute_local_coord(cube_layout_pos[1], rank - 1);
     DataType dtype = global_tensor->dtype;
     Array<PrimExpr> args;
-    args.reserve(10);
+    args.reserve(11);
     args.push_back(shared_addr);
     args.push_back(global_addr);
     args.push_back(AiuBytesFromElements(shape_0_elements, dtype));
@@ -1532,6 +1626,7 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
     args.push_back(AiuBytesFromElements(coord_0_elements, dtype));
     args.push_back(coord_1_rows);
     args.push_back(swizzle);
+    args.push_back(IntImm(DataType::Int(32), 1));
     load_stmts.push_back(
         Evaluate(Call(DataType::Handle(), ppu_aiu_load(), args, annotations)));
   }
@@ -1550,6 +1645,63 @@ Stmt Copy::LowerAiu(const CopyNode &op, const LowerArgs &lower_args,
                          partition->row_splits * partition->col_splits)),
       aiu_result);
 }
+
+#define TIR_DEFINE_PPU_BUILTIN(OpName)                                         \
+  const Op &OpName() {                                                         \
+    static const Op &op = Op::Get("tl.ppu." #OpName);                          \
+    return op;                                                                 \
+  }                                                                            \
+  TVM_REGISTER_OP("tl.ppu." #OpName)                                           \
+      .set_attr<TScriptPrinterName>("TScriptPrinterName", "ppu." #OpName)
+
+// Explicit PPU cached global loads: registered as kReadState so Simplify does
+// not hoist or inline them across intervening stores, and TVectorizable so the
+// shared loop vectorizer widens contiguous loads inside PPU pipelines without
+// adding PPU-specific branches to common passes.
+TIR_DEFINE_PPU_BUILTIN(__ldg)
+    .set_num_inputs(-1)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState))
+    .set_attr<TVectorizable>("TVectorizable", true);
+
+TIR_DEFINE_PPU_BUILTIN(__ldcv)
+    .set_num_inputs(-1)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState))
+    .set_attr<TVectorizable>("TVectorizable", true);
+
+TIR_DEFINE_PPU_BUILTIN(__ldcg)
+    .set_num_inputs(-1)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState))
+    .set_attr<TVectorizable>("TVectorizable", true);
+
+TIR_DEFINE_PPU_BUILTIN(__ldcs)
+    .set_num_inputs(-1)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState))
+    .set_attr<TVectorizable>("TVectorizable", true);
+
+TIR_DEFINE_PPU_BUILTIN(__ldca)
+    .set_num_inputs(-1)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kReadState))
+    .set_attr<TVectorizable>("TVectorizable", true);
+
+// Explicit PPU cached global stores.
+TIR_DEFINE_PPU_BUILTIN(__stwt).set_num_inputs(-1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_PPU_BUILTIN(__stcg).set_num_inputs(-1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_PPU_BUILTIN(__stcs).set_num_inputs(-1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_PPU_BUILTIN(__stwb).set_num_inputs(-1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+#undef TIR_DEFINE_PPU_BUILTIN
 
 } // namespace ppu
 
