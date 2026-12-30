@@ -75,7 +75,10 @@ def test_ppu_grid_sync_codegen():
         enable_device_compile=False,
     )
     source = artifact.kernel_source
+    assert "#include <tl_templates/ppu/api_builtin.h>" in source
+    assert "#include <tl_templates/ppu/cooperative_groups_compat.h>" in source
     assert "#include <tl_templates/ppu/grid_sync.h>" in source
+    assert "#include <cooperative_groups.h>" not in source
     assert source.count("tl::sync_grid();") >= 2
     assert "cooperative_groups::this_grid().sync();" not in source
     assert any(int(func.attrs.get("use_cooperative_groups", 0)) == 1 for func in artifact.device_mod.functions.values())

@@ -730,6 +730,7 @@ void CodeGenTileLangPPU::EmitPreamble_(std::ostream &os) const {
   os << "#undef alignas\n";
   os << "#define alignas _tl_orig_alignas\n";
   os << "#endif\n";
+  os << "#include <tl_templates/ppu/api_builtin.h>\n";
 
   if (need_mma_h_) {
     os << "#include <hggc_mma.h>\n";
@@ -772,15 +773,7 @@ void CodeGenTileLangPPU::EmitPreamble_(std::ostream &os) const {
     // is empty for hgcc. It has to come first: common.h only reaches it later,
     // through copy.h below.
     os << "#include <tl_templates/ppu/rtc_std.h>\n";
-    os << "#include <cooperative_groups.h>\n";
-    // Newer SDKs ship this header under include/sail/ with the namespace
-    // renamed to sail::cooperative_groups; alias it back so both SDK
-    // layouts compile.
-    os << "#if defined(_SAIL_COOPERATIVE_GROUPS_H_) && "
-          "!defined(_PTG_COOPERATIVE_GROUPS_H_) && "
-          "defined(__HGGCCC__)\n";
-    os << "namespace cooperative_groups = sail::cooperative_groups;\n";
-    os << "#endif\n";
+    os << "#include <tl_templates/ppu/cooperative_groups_compat.h>\n";
   }
   if (need_grid_sync_) {
     os << "#include <tl_templates/ppu/grid_sync.h>\n";
@@ -1941,10 +1934,10 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
 
   // Handle conversion from bfloat16 to float32
   if (from_ty.is_bfloat16() && target_ty.is_float() && target_ty.bits() == 32) {
-    // Use __bfloat1622float2 for vectorized conversion (bfloat162 -> float2)
+    // Use TL_PPU_BF1622FLOAT2 for vectorized conversion (bfloat162 -> float2)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
-      PrintVectorizedCast("__bfloat1622float2", "__ppu_bfloat162", "float2", "",
-                          true, false);
+      PrintVectorizedCast("TL_PPU_BF1622FLOAT2", "__ppu_bfloat162", "float2",
+                          "", true, false);
       return;
     }
   }
@@ -1976,9 +1969,10 @@ void CodeGenTileLangPPU::VisitExpr_(const CastNode *op, std::ostream &os) {
                  << "' for f32 -> BF16 cast on PPU. Only 'rs' stochastic "
                     "rounding with an rbits operand is supported.";
     }
-    // Use __float22bfloat162_rn for vectorized conversion (float2 -> bfloat162)
+    // Use TL_PPU_FLOAT22BF162_RN for vectorized conversion
+    // (float2 -> bfloat162)
     if (lanes == 2 || lanes == 4 || lanes == 8) {
-      PrintVectorizedCast("__float22bfloat162_rn", "float2", "__ppu_bfloat162",
+      PrintVectorizedCast("TL_PPU_FLOAT22BF162_RN", "float2", "__ppu_bfloat162",
                           "", false, true);
       return;
     }
@@ -3251,7 +3245,7 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     this->stream << "{\n";
     int cluster_scope = this->BeginScope();
     this->PrintIndent();
-    this->stream << "namespace cg = cooperative_groups;\n";
+    this->stream << "namespace cg = sail::cooperative_groups;\n";
     this->PrintIndent();
     this->stream << "cg::cluster_group cluster = cg::this_cluster();\n";
     this->PrintIndent();

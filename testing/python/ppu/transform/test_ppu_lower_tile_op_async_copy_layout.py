@@ -100,10 +100,12 @@ def test_lower_tile_op_rejects_shifted_modulo_fragment_index():
     mod = tvm.IRModule.from_expr(before)
     mod = tvm.tirx.transform.BindTarget(target)(mod)
     mod = tl.transform.MaterializeKernelLaunch()(mod)
-    with target:
+    # PPU LayoutInference validates parallel-loop layout invertibility upfront
+    # (to trigger the m16n8 retry when possible), so non-round-tripping inverses
+    # are rejected during LayoutInference rather than waiting for LowerTileOp.
+    with target, pytest.raises(Exception, match="non-round-tripping inverse"):
         mod = tilelang.ppu.transform.LayoutInference()(mod)
-        with pytest.raises(Exception, match="non-round-tripping inverse"):
-            tilelang.ppu.transform.LowerTileOp()(mod)
+        tilelang.ppu.transform.LowerTileOp()(mod)
 
 
 def _assert_no_unexpected_free_vars(func: tvm.tirx.PrimFunc):

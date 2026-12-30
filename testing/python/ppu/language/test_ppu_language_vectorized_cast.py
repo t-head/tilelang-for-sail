@@ -62,6 +62,11 @@ def run_vectorized_cast(src_dtype: T.dtype, dst_dtype: T.dtype, check_str: str, 
     code = kernel.get_kernel_source()
     code_parallel = kernel_parallel.get_kernel_source()
     assert check_str in code and check_str in code_parallel, f"Cast {src_dtype} to {dst_dtype} with {lanes=} is not vectorized!"
+    if check_str.startswith("TL_PPU_"):
+        for src in (code, code_parallel):
+            assert "#include <tl_templates/ppu/api_builtin.h>" in src
+            assert "__float22bfloat162_rn" not in src
+            assert "__bfloat1622float2" not in src
 
     # Requires torch >= 2.8
     if src_dtype == T.float8_e8m0fnu or dst_dtype == T.float8_e8m0fnu:
@@ -92,11 +97,11 @@ def run_vectorized_cast(src_dtype: T.dtype, dst_dtype: T.dtype, check_str: str, 
         (T.float32, T.float16, "__float22half2_rn", 4),
         (T.float16, T.float32, "__half22float2", 2),
         (T.float16, T.float32, "__half22float2", 4),
-        (T.float32, T.bfloat16, "__float22bfloat162_rn", 2),
-        (T.float32, T.bfloat16, "__float22bfloat162_rn", 4),
-        # PPU emits the SDK __bfloat1622float2 intrinsic for bf16x2 -> f32x2.
-        (T.bfloat16, T.float32, "__bfloat1622float2", 2),
-        (T.bfloat16, T.float32, "__bfloat1622float2", 4),
+        (T.float32, T.bfloat16, "TL_PPU_FLOAT22BF162_RN", 2),
+        (T.float32, T.bfloat16, "TL_PPU_FLOAT22BF162_RN", 4),
+        # PPU emits the TL_PPU_BF1622FLOAT2 compatibility macro for bf16x2 -> f32x2.
+        (T.bfloat16, T.float32, "TL_PPU_BF1622FLOAT2", 2),
+        (T.bfloat16, T.float32, "TL_PPU_BF1622FLOAT2", 4),
     ],
 )
 def test_vectorized_cast(src_dtype, dst_dtype, check_str, lanes):
