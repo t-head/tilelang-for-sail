@@ -13,7 +13,7 @@ from tvm.error import InternalError
 from tvm.ir import Op
 
 
-PPU_TARGET = "ppu"
+PPU_TARGET = {"kind": "ppu", "arch": "ppu_15"}
 
 
 def _system_atomic_kernel(dtype="int32"):
@@ -40,7 +40,7 @@ def _system_atomic_kernel(dtype="int32"):
     return kernel
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int64", "uint64", "float32", "float64"])
 def test_ppu_system_atomic_codegen(dtype):
     source = tilelang.lower(
@@ -53,7 +53,7 @@ def test_ppu_system_atomic_codegen(dtype):
     assert source.count("PPUSystemAtomicStore") == 3
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int64", "uint64", "float32", "float64"])
 def test_ppu_system_atomic_return_codegen(dtype):
     @T.prim_func
@@ -74,7 +74,7 @@ def test_ppu_system_atomic_return_codegen(dtype):
         assert f", 1, {i});" in source
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("scope", ["block", "system"])
 @pytest.mark.parametrize("operation", ["add", "add_ret", "load", "store"])
 @pytest.mark.parametrize("memory_order", [-1, 0, 1, 2, 3, 4, 5, 6, "dynamic"])
@@ -87,7 +87,7 @@ def test_ppu_scoped_atomic_raw_ir_order_validation(scope, operation, memory_orde
                 if operation == "load":
                     data[0] = T.call_intrin(
                         "int32",
-                        Op.get("tl.atomic_load_elem_op"),
+                        Op.get("tl.ppu_atomic_load_elem_op"),
                         T.access_ptr(data[0], "r"),
                         order if memory_order == "dynamic" else memory_order,
                         scope,
@@ -95,7 +95,7 @@ def test_ppu_scoped_atomic_raw_ir_order_validation(scope, operation, memory_orde
                 elif operation == "add_ret":
                     data[0] = T.call_intrin(
                         "int32",
-                        Op.get("tl.atomic_add_ret_elem_op"),
+                        Op.get("tl.ppu_atomic_add_ret_elem_op"),
                         T.access_ptr(data[0], "rw"),
                         1,
                         order if memory_order == "dynamic" else memory_order,
@@ -105,8 +105,8 @@ def test_ppu_scoped_atomic_raw_ir_order_validation(scope, operation, memory_orde
                     T.evaluate(
                         T.call_intrin(
                             "handle",
-                            Op.get(f"tl.atomic_{operation}_elem_op"),
-                            T.access_ptr(data[0], "rw"),
+                            Op.get(f"tl.ppu_atomic_{operation}_elem_op"),
+                            T.access_ptr(data[0], "w" if operation == "store" else "rw"),
                             1,
                             order if memory_order == "dynamic" else memory_order,
                             scope,

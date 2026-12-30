@@ -70,6 +70,16 @@ std::optional<DataType> GetAccessPtrElementType(const PrimExpr &expr) {
 
 enum class PPUAtomicKind { kAdd, kLoad, kStore };
 
+std::string GetPPUAtomicScope(const CallNode *call, size_t num_args) {
+  ICHECK_EQ(call->args.size(), num_args)
+      << call->op << " expects " << num_args << " arguments, got "
+      << call->args.size();
+  const auto *scope = call->args.back().as<StringImmNode>();
+  ICHECK(scope && (scope->value == "block" || scope->value == "system"))
+      << call->op << " scope must be a constant string: block or system";
+  return scope->value;
+}
+
 void ValidatePPUAtomicType(const PrimExpr &pointer,
                            const std::string &operation) {
   auto element_type = GetAccessPtrElementType(pointer);
@@ -107,6 +117,21 @@ void ValidatePPUAtomicOrder(const PrimExpr &order, PPUAtomicKind kind,
   }
   ICHECK(valid) << operation
                 << " received invalid memory_order=" << *memory_order;
+}
+
+const char *GetAtomicAddCallee(const CallNode *op) {
+  if (op->op.same_as(tl::atomic_add_elem_op()) ||
+      op->op.same_as(tl::atomic_add_ret_elem_op())) {
+    ICHECK(op->args.size() == 2U || op->args.size() == 3U)
+        << op->op << " expects 2 or 3 arguments";
+    return op->op.same_as(tl::atomic_add_ret_elem_op()) ? "AtomicAddRet"
+                                                        : "AtomicAdd";
+  }
+  const auto scope = GetPPUAtomicScope(op, 4);
+  const auto operation = "PPU " + scope + "-scope atomic_add";
+  ValidatePPUAtomicType(op->args[0], operation);
+  ValidatePPUAtomicOrder(op->args[2], PPUAtomicKind::kAdd, operation);
+  return scope == "system" ? "PPUSystemAtomicAdd" : "PPUBlockAtomicAdd";
 }
 
 int GetTileLangCPAsyncTransferBytes(const CallNode *op) {
@@ -4374,16 +4399,10 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
   } else if (op->op.same_as(tl::warp_reduce_bitor())) {
     os << "tl::warp_reduce_bitor(" << PrintExpr(op->args[0]) << ")";
     return true;
-  } else if (op->op.same_as(tl::atomic_add_elem_op())) {
+  } else if (op->op.same_as(tl::atomic_add_elem_op()) ||
+             op->op.same_as(tl::ppu_atomic_add_elem_op())) {
     need_atomic_h_ = true;
-    // atomic_add_elem_op(dst_ptr, src_value[, memory_order[, scope]])
-    const std::string scope = tl::GetAtomicScope(op);
-    const bool system_scope = scope == "system";
-    if (scope != "device") {
-      const std::string operation = "PPU " + scope + "-scope atomic_add";
-      ValidatePPUAtomicType(op->args[0], operation);
-      ValidatePPUAtomicOrder(op->args[2], PPUAtomicKind::kAdd, operation);
-    }
+    const char *callee = GetAtomicAddCallee(op);
     std::string dst_ptr = PrintExpr(op->args[0]);
     std::string src_value = PrintExpr(op->args[1]);
     std::string memory_order;
@@ -4391,30 +4410,18 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
       memory_order = PrintExpr(op->args[2]);
     }
     this->PrintIndent();
-    this->stream << (system_scope       ? "PPUSystemAtomicAdd("
-                     : scope == "block" ? "PPUBlockAtomicAdd("
-                                        : "AtomicAdd(")
-                 << dst_ptr << ", " << src_value;
+    this->stream << callee << "(" << dst_ptr << ", " << src_value;
     if (op->args.size() > 2) {
       this->stream << ", " << memory_order;
     }
     this->stream << ");\n";
     return true;
-  } else if (op->op.same_as(tl::atomic_add_ret_elem_op())) {
+  } else if (op->op.same_as(tl::atomic_add_ret_elem_op()) ||
+             op->op.same_as(tl::ppu_atomic_add_ret_elem_op())) {
     need_atomic_h_ = true;
-    // atomic_add_ret_elem_op(dst_ptr, src_value[, memory_order[, scope]])
-    const std::string scope = tl::GetAtomicScope(op);
-    const bool block_scope = scope == "block";
-    const bool system_scope = scope == "system";
-    if (scope != "device") {
-      const std::string operation = "PPU " + scope + "-scope atomic_add";
-      ValidatePPUAtomicType(op->args[0], operation);
-      ValidatePPUAtomicOrder(op->args[2], PPUAtomicKind::kAdd, operation);
-    }
-    os << (system_scope  ? "PPUSystemAtomicAdd("
-           : block_scope ? "PPUBlockAtomicAdd("
-                         : "AtomicAddRet(")
-       << PrintExpr(op->args[0]) << ", " << PrintExpr(op->args[1]);
+    const char *callee = GetAtomicAddCallee(op);
+    os << callee << "(" << PrintExpr(op->args[0]) << ", "
+       << PrintExpr(op->args[1]);
     if (op->args.size() > 2) {
       os << ", " << PrintExpr(op->args[2]);
     }
@@ -4460,47 +4467,50 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
     }
     os << (need_cast ? "))" : ")");
     return true;
-  } else if (op->op.same_as(tl::atomic_load_elem_op())) {
+  } else if (op->op.same_as(tl::atomic_load_elem_op()) ||
+             op->op.same_as(tl::ppu_atomic_load_elem_op())) {
     need_atomic_h_ = true;
-    // atomic_load_elem_op(src_ptr, memory_order[, scope]) -> returns loaded
-    // value
-    const std::string scope = tl::GetAtomicScope(op);
-    const bool system_scope = scope == "system";
-    if (scope != "device") {
+    const char *callee = "AtomicLoad";
+    if (op->op.same_as(tl::ppu_atomic_load_elem_op())) {
+      const auto scope = GetPPUAtomicScope(op, 3);
       const std::string operation = "PPU " + scope + "-scope atomic_load";
-      if (system_scope) {
+      if (scope == "system") {
         ValidatePPUAtomicType(op->args[0], operation);
+        callee = "PPUSystemAtomicLoad";
+      } else {
+        callee = "AtomicLoad<hggc::thread_scope_block>";
       }
       ValidatePPUAtomicOrder(op->args[1], PPUAtomicKind::kLoad, operation);
+    } else {
+      ICHECK_EQ(op->args.size(), 2U) << op->op << " expects 2 arguments";
     }
     std::string src_ptr = PrintExpr(op->args[0]);
     std::string memory_order = PrintExpr(op->args[1]);
-    os << (system_scope       ? "PPUSystemAtomicLoad("
-           : scope == "block" ? "AtomicLoad<hggc::thread_scope_block>("
-                              : "AtomicLoad(")
-       << src_ptr << ", " << memory_order << ")";
+    os << callee << "(" << src_ptr << ", " << memory_order << ")";
     return true;
-  } else if (op->op.same_as(tl::atomic_store_elem_op())) {
+  } else if (op->op.same_as(tl::atomic_store_elem_op()) ||
+             op->op.same_as(tl::ppu_atomic_store_elem_op())) {
     need_atomic_h_ = true;
-    // atomic_store_elem_op(dst_ptr, value, memory_order[, scope])
-    const std::string scope = tl::GetAtomicScope(op);
-    const bool system_scope = scope == "system";
-    if (scope != "device") {
+    const char *callee = "AtomicStore";
+    if (op->op.same_as(tl::ppu_atomic_store_elem_op())) {
+      const auto scope = GetPPUAtomicScope(op, 4);
       const std::string operation = "PPU " + scope + "-scope atomic_store";
-      if (system_scope) {
+      if (scope == "system") {
         ValidatePPUAtomicType(op->args[0], operation);
+        callee = "PPUSystemAtomicStore";
+      } else {
+        callee = "AtomicStore<hggc::thread_scope_block>";
       }
       ValidatePPUAtomicOrder(op->args[2], PPUAtomicKind::kStore, operation);
+    } else {
+      ICHECK_EQ(op->args.size(), 3U) << op->op << " expects 3 arguments";
     }
     std::string dst_ptr = PrintExpr(op->args[0]);
     std::string value = PrintExpr(op->args[1]);
     std::string memory_order = PrintExpr(op->args[2]);
     this->PrintIndent();
-    this->stream << (system_scope ? "PPUSystemAtomicStore("
-                     : scope == "block"
-                         ? "AtomicStore<hggc::thread_scope_block>("
-                         : "AtomicStore(")
-                 << dst_ptr << ", " << value << ", " << memory_order << ");\n";
+    this->stream << callee << "(" << dst_ptr << ", " << value << ", "
+                 << memory_order << ");\n";
     return true;
   } else if (op->op.same_as(tl::atomic_max_elem_op())) {
     need_atomic_h_ = true;

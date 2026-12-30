@@ -376,7 +376,6 @@ CodeGenTileLangC::GetFunctionInfo(const CallNode *op,
 
 void CodeGenTileLangC::VisitExpr_(const CallNode *op,
                                   std::ostream &os) { // NOLINT(*)
-  tl::EnsureDeviceAtomicScope(op, "C");
   if (op->op.same_as(builtin::tvm_stack_alloca())) {
     std::string stack_name = name_supply_->FreshName("stack");
     const std::string &type = op->args[0].as<StringImmNode>()->value;

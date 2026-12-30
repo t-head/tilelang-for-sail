@@ -454,13 +454,19 @@ TVM_DLL const Op &match_all_sync();
  */
 TVM_DLL const Op &loop_break();
 
+// Scalar-only atomics use argument zero as the atomic address.
+inline constexpr const char *kScalarAtomic = "tl.scalar_atomic";
+
+inline bool IsScalarAtomic(const Op &op) {
+  static const auto scalar_atomic = Op::GetAttrMap<bool>(kScalarAtomic);
+  return scalar_atomic.get(op, false);
+}
+
 /*!
  * \brief tilelang intrinsic for element-wise atomic addition.
  *
  *  This op is used to represent an element-wise atomic add operation in
  * tilelang.
- * Arguments: (dst, value[, memory_order[, scope]]). Scope is "device" by
- * default, or "block" or "system".
  */
 TVM_DLL const Op &atomic_add_elem_op();
 
@@ -469,8 +475,6 @@ TVM_DLL const Op &atomic_add_elem_op();
  *
  *  This op is used to represent an element-wise atomic add operation in
  * tilelang that returns the previous value.
- * Arguments: (dst, value[, memory_order[, scope]]). Scope is "device" by
- * default, or "block".
  */
 TVM_DLL const Op &atomic_add_ret_elem_op();
 
@@ -512,7 +516,6 @@ TVM_DLL const Op &atomic_addx4_ret_elem_op();
  * \brief tilelang intrinsic for atomic load.
  *
  *  This op is used to represent an atomic load operation in tilelang.
- * Arguments: (src, memory_order[, scope]). Scope defaults to "device".
  */
 TVM_DLL const Op &atomic_load_elem_op();
 
@@ -520,16 +523,8 @@ TVM_DLL const Op &atomic_load_elem_op();
  * \brief tilelang intrinsic for atomic store.
  *
  *  This op is used to represent an atomic store operation in tilelang.
- * Arguments: (dst, value, memory_order[, scope]). Scope defaults to "device".
  */
 TVM_DLL const Op &atomic_store_elem_op();
-
-/*! \brief Atomic add/load/store scope; defaults to device for other calls. */
-std::string GetAtomicScope(const tirx::CallNode *call);
-
-/*! \brief Reject non-device-scope atomics in backends that only implement
- * device scope. */
-void EnsureDeviceAtomicScope(const tirx::CallNode *call, const char *backend);
 
 /*!
  * \brief tilelang intrinsic for element-wise atomic bitwise-or.

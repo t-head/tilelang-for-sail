@@ -518,7 +518,8 @@ private:
            op == atomic_addx4_elem_op() || op == atomic_addx4_ret_elem_op() ||
            op == atomic_load_elem_op() || op == atomic_store_elem_op() ||
            op == atomic_max_elem_op() || op == atomic_max_ret_elem_op() ||
-           op == atomic_min_elem_op() || op == atomic_min_ret_elem_op();
+           op == atomic_min_elem_op() || op == atomic_min_ret_elem_op() ||
+           IsScalarAtomic(op);
   }
 
   bool IsCPAsyncOp(const Op &op) {

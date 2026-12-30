@@ -55,6 +55,30 @@ TIR_DEFINE_TL_BUILTIN(ppu_to_uniform_b32)
     .set_attr<TCallEffectKind>("TCallEffectKind",
                                Integer(CallEffectKind::kPure));
 
+TIR_DEFINE_TL_BUILTIN(ppu_atomic_add_elem_op)
+    .set_attr<bool>(kScalarAtomic, true)
+    .set_num_inputs(4)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_TL_BUILTIN(ppu_atomic_add_ret_elem_op)
+    .set_attr<bool>(kScalarAtomic, true)
+    .set_num_inputs(4)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_TL_BUILTIN(ppu_atomic_load_elem_op)
+    .set_attr<bool>(kScalarAtomic, true)
+    .set_num_inputs(3)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_TL_BUILTIN(ppu_atomic_store_elem_op)
+    .set_attr<bool>(kScalarAtomic, true)
+    .set_num_inputs(4)
+    .set_attr<TCallEffectKind>("TCallEffectKind",
+                               Integer(CallEffectKind::kOpaque));
+
 TVM_FFI_STATIC_INIT_BLOCK() {
   namespace refl = tvm::ffi::reflection;
   refl::GlobalDef().def("tl.ppu.detect_swizzle_mode", DetectSwizzleMode);

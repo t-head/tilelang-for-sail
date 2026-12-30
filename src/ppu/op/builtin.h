@@ -31,6 +31,12 @@ static constexpr const char *kPpuTbPerCu = "tl.ppu.tb_per_cu";
 TVM_DLL const Op &tix_ldmatrix_b8();
 TVM_DLL const Op &tix_ldmatrix_swzl();
 TVM_DLL const Op &ppu_to_uniform_b32();
+
+TVM_DLL const Op &ppu_atomic_add_elem_op();
+TVM_DLL const Op &ppu_atomic_add_ret_elem_op();
+TVM_DLL const Op &ppu_atomic_load_elem_op();
+TVM_DLL const Op &ppu_atomic_store_elem_op();
+
 /*!
  * \brief AIU global-to-shared byte copy.
  *
