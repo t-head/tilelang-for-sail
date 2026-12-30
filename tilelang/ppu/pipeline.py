@@ -211,7 +211,7 @@ def _MakePPUPackedAPI(mod: IRModule) -> IRModule:
         if not tensors and anchor_index < 0:
             continue
 
-        def bind_device(scope):
+        def bind_device(scope, *, tensors=tensors, host=host, anchor_index=anchor_index):
             if scope.attr_key != "device_id":
                 return None
             device_type = _ffi_api.SelectStreamDeviceType(tensors, host.params[1], anchor_index)

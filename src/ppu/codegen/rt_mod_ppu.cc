@@ -351,7 +351,8 @@ public:
       }
     }
 
-    // Select the slot by device tag, not by handle: nullptr is the default stream.
+    // Select the slot by device tag, not by handle: nullptr is the default
+    // stream.
     const bool use_cuda_stream =
         args.size() == launch_arg_count_ + 1 &&
         args[launch_arg_count_].cast<int32_t>() == kDLCUDA;
