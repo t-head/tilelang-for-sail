@@ -98,6 +98,9 @@ public:
 
 private:
   void AddAlias(const Var &var, const PrimExpr &value) {
+    if (!var->dtype.is_handle()) {
+      return;
+    }
     auto it = aliases_.find(var.get());
     if (it == aliases_.end()) {
       aliases_.emplace(var.get(), value);
@@ -236,14 +239,16 @@ public:
   }
 
   Stmt VisitStmt_(const WhileNode *op) final {
-    return VisitLoop(GetRef<While>(op));
+    return VisitLoop(GetRef<While>(op), op->condition);
   }
 
   Stmt VisitStmt_(const SeqStmtNode *op) final {
     return SeqStmt(RewriteSeq(op->seq));
   }
 
-  template <typename LoopRef> Stmt VisitLoop(LoopRef loop) {
+  template <typename LoopRef>
+  Stmt VisitLoop(LoopRef loop,
+                 const PrimExpr &backedge_condition = PrimExpr()) {
     bool old = in_loop_body_;
     in_loop_body_ = true;
     const auto *attr = loop->body.template as<AttrStmtNode>();
@@ -257,18 +262,27 @@ public:
     // loop body.
     if (!nested_loop && !owned_scope &&
         !loop->body.template as<SeqStmtNode>() && ContainsAIULoad(loop->body)) {
-      Array<Stmt> body = RewriteSeq({loop->body});
-      ICHECK_EQ(body.size(), 1);
-      loop.CopyOnWrite()->body = std::move(body[0]);
+      Array<Stmt> body = RewriteSeq({loop->body}, backedge_condition);
+      loop.CopyOnWrite()->body =
+          body.size() == 1 ? std::move(body[0]) : SeqStmt(body);
       in_loop_body_ = old;
       return loop;
+    }
+    if (backedge_condition.defined()) {
+      if (const auto *body = loop->body.template as<SeqStmtNode>()) {
+        Array<Stmt> rewritten = RewriteSeq(body->seq, backedge_condition);
+        loop.CopyOnWrite()->body = SeqStmt(rewritten);
+        in_loop_body_ = old;
+        return loop;
+      }
     }
     Stmt result = StmtExprMutator::VisitStmt_(loop.get());
     in_loop_body_ = old;
     return result;
   }
 
-  Array<Stmt> RewriteSeq(const Array<Stmt> &input) {
+  Array<Stmt> RewriteSeq(const Array<Stmt> &input,
+                         const PrimExpr &backedge_condition = PrimExpr()) {
     Array<Stmt> seq;
     for (const Stmt &s : input) {
       seq.push_back(VisitStmt(s));
@@ -365,6 +379,29 @@ public:
       return seq;
     }
 
+    // While conditions are re-evaluated after the body but are outside its Seq.
+    int backedge_condition_wait = -1;
+    if (backedge_condition.defined() && !pending_groups.empty()) {
+      int newest_needed = -1;
+      for (int g = 0; g < static_cast<int>(pending_groups.size()); ++g) {
+        if (UsesAnyVar(backedge_condition, pending_groups[g])) {
+          newest_needed = g;
+        }
+      }
+      if (newest_needed >= 0) {
+        backedge_condition_wait =
+            (wait_all_ || HasUnknownCount(pending_groups))
+                ? 0
+                : static_cast<int>(pending_groups.size()) - newest_needed - 1;
+        if (backedge_condition_wait == 0) {
+          pending_groups.clear();
+        } else {
+          pending_groups.erase(pending_groups.begin(),
+                               pending_groups.begin() + newest_needed + 1);
+        }
+      }
+    }
+
     // Wrap-around for loop-carried dependencies: pending groups at loop tail
     // are consumed at the beginning of the next iteration.
     // Account for new commits issued BEFORE the use point in the same
@@ -419,6 +456,10 @@ public:
         s = MakeWait(s, needs_wait[i]);
       }
       new_seq.push_back(s);
+    }
+    if (backedge_condition_wait >= 0) {
+      Stmt no_op = Evaluate(make_zero(DataType::Int(32)));
+      new_seq.push_back(MakeWait(no_op, backedge_condition_wait));
     }
 
     return new_seq;

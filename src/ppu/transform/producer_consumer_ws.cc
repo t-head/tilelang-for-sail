@@ -8,6 +8,7 @@
  */
 
 #include <tvm/arith/analyzer.h>
+#include <tvm/ffi/extra/structural_equal.h>
 #include <tvm/ir/cast.h>
 #include <tvm/tirx/analysis.h>
 #include <tvm/tirx/builtin.h>
@@ -25,6 +26,7 @@
 
 #include "cuda/op/builtin.h"
 #include "multi_version_buffer_rewriter.h"
+#include "op/builtin.h"
 #include "op/copy.h"
 #include "op/operator.h"
 #include "op/utils.h"
@@ -48,16 +50,6 @@ constexpr const char *kPPUWSApplied = "tl.ppu_ws_applied";
 using BufferDataToBufferMap =
     std::unordered_map<Var, Buffer, ObjectPtrHash, ObjectPtrEqual>;
 using VarSet = std::unordered_set<Var, ObjectPtrHash, ObjectPtrEqual>;
-
-void FlattenSeqStmt(const Stmt &stmt, Array<Stmt> *out) {
-  if (const auto *seq = stmt.as<SeqStmtNode>()) {
-    for (const Stmt &child : seq->seq) {
-      FlattenSeqStmt(child, out);
-    }
-  } else {
-    out->push_back(stmt);
-  }
-}
 
 class PipelineInventory : public StmtVisitor {
 public:
@@ -167,6 +159,17 @@ AnalyzeBufferDataAccess(const Stmt &stmt, const Var &buffer_data,
     }
 
     void VisitExpr_(const CallNode *op) final {
+      if (op->op.same_as(builtin::address_of()) && op->args.size() == 1) {
+        if (const auto *base_load = op->args[0].as<BufferLoadNode>()) {
+          if (base_load->buffer->data.same_as(buffer_data_)) {
+            result_.opaque = true;
+          }
+          for (const PrimExpr &index : base_load->indices) {
+            VisitExpr(index);
+          }
+          return;
+        }
+      }
       if (op->op.same_as(tl::access_ptr())) {
         ICHECK_EQ(op->args.size(), 3);
         const auto *base_load = op->args[0].as<BufferLoadNode>();
@@ -200,10 +203,46 @@ AnalyzeBufferDataAccess(const Stmt &stmt, const Var &buffer_data,
         if (!access.reads.empty() || !access.writes.empty()) {
           MarkRegions(access.reads, /*write=*/false);
           MarkRegions(access.writes, /*write=*/true);
+          for (const PrimExpr &arg : op->args) {
+            if (!IsRegionArgument(arg, access)) {
+              VisitExpr(arg);
+            }
+          }
           return;
         }
       }
       StmtExprVisitor::VisitExpr_(op);
+    }
+
+    bool IsRegionArgument(const PrimExpr &arg,
+                          const AccessRegions &access) const {
+      if (const auto *call = arg.as<CallNode>()) {
+        if (call->op.same_as(tl::region())) {
+          return true;
+        }
+      }
+      const auto *load = arg.as<BufferLoadNode>();
+      if (load == nullptr) {
+        return false;
+      }
+      for (const Array<BufferRegion> *regions :
+           {&access.reads, &access.writes}) {
+        for (const BufferRegion &region : *regions) {
+          if (!load->buffer.same_as(region->buffer) ||
+              load->indices.size() != region->region.size()) {
+            continue;
+          }
+          bool matches = true;
+          for (size_t i = 0; i < load->indices.size(); ++i) {
+            matches = matches && ffi::StructuralEqual()(load->indices[i],
+                                                        region->region[i]->min);
+          }
+          if (matches) {
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     void MarkRegions(const Array<BufferRegion> &regions, bool write) {
@@ -286,6 +325,38 @@ bool ContainsRawControl(const Stmt &stmt) {
       if (const auto *call = node.as<CallNode>()) {
         found = IsPPUWSControlCall(call);
       }
+    }
+  });
+  return found;
+}
+
+bool ContainsImplicitWarpQuery(const Stmt &stmt) {
+  bool found = false;
+  PostOrderVisit(stmt, [&](const ObjectRef &node) {
+    if (const auto *call = node.as<CallNode>()) {
+      found = found || call->op.same_as(tl::get_warp_idx()) ||
+              call->op.same_as(tl::get_warp_idx_sync()) ||
+              call->op.same_as(tl::get_warp_group_idx());
+    }
+  });
+  return found;
+}
+
+bool HasNonRestrictParams(const PrimFunc &f) {
+  if (auto params = f->GetAttr<Array<Var>>(tl::attr::kNonRestrictParams)) {
+    if (!params.value().empty()) {
+      return true;
+    }
+  }
+  bool found = false;
+  PostOrderVisit(f->body, [&](const ObjectRef &node) {
+    const auto *block = node.as<SBlockNode>();
+    if (block == nullptr) {
+      return;
+    }
+    if (auto params = block->annotations.Get(tl::attr::kNonRestrictParams)) {
+      const auto *array = params.value().as<ArrayObj>();
+      found = found || array == nullptr || array->size() != 0;
     }
   });
   return found;
@@ -501,10 +572,6 @@ private:
         *threads % 32 != 0) {
       return std::nullopt;
     }
-    ICHECK(configured_producer_threads_ == 0 || *threads == 128 ||
-           *threads == 256)
-        << "tl.ppu_ws_producer_threads=" << configured_producer_threads_
-        << " requires 128 or 256 consumer threads; got " << *threads;
     int64_t producer_threads = configured_producer_threads_ == 0
                                    ? *threads
                                    : configured_producer_threads_;
@@ -560,7 +627,7 @@ private:
     for (size_t i = loop_position + 1; i < block_statements.size(); ++i) {
       plan.postlude.push_back(block_statements[i]);
     }
-    FlattenSeqStmt(loop->body, &plan.statements);
+    FlattenPPUWSSeqStmt(loop->body, &plan.statements);
     if (plan.statements.empty()) {
       return std::nullopt;
     }
@@ -706,8 +773,16 @@ private:
       return std::nullopt;
     }
     PipelinePlan plan = maybe_plan.value();
-    if (!ClassifyPipelineStatements(&plan) ||
-        !AnalyzePipelineDependencies(block, &plan)) {
+    if (!ClassifyPipelineStatements(&plan)) {
+      return std::nullopt;
+    }
+    ICHECK(configured_producer_threads_ == 0 ||
+           plan.consumer_thread_extent == 128 ||
+           plan.consumer_thread_extent == 256)
+        << "tl.ppu_ws_producer_threads=" << configured_producer_threads_
+        << " requires 128 or 256 consumer threads; got "
+        << plan.consumer_thread_extent;
+    if (!AnalyzePipelineDependencies(block, &plan)) {
       return std::nullopt;
     }
     return plan;
@@ -866,7 +941,8 @@ tvm::transform::Pass ProducerConsumerWarpSpecialized() {
             .value_or(false) ||
         f->HasNonzeroAttr(kPPUWSApplied) ||
         HasPPUManualWarpSpecialization(f->body) ||
-        ContainsRawControl(f->body)) {
+        ContainsRawControl(f->body) || ContainsImplicitWarpQuery(f->body) ||
+        HasNonRestrictParams(f)) {
       return f;
     }
     auto target = f->GetAttr<Target>(tvm::attr::kTarget);

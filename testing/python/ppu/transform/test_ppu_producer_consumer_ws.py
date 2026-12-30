@@ -121,13 +121,29 @@ def _matmul(
     return main
 
 
-def _copy_pipeline(dtype="float16", width=64, consumer_kind="tile_copy", num_stages=STAGES):
+def _copy_pipeline(
+    dtype="float16",
+    width=64,
+    consumer_kind="tile_copy",
+    num_stages=STAGES,
+    threads=THREADS,
+    prefer=None,
+    coalesced_width=None,
+):
     @T.prim_func
     def main(A: T.Tensor((3, width), dtype), B: T.Tensor((3, width), dtype)):
-        with T.Kernel(1, threads=THREADS):
+        with T.Kernel(1, threads=threads):
             shared = T.alloc_shared((width,), dtype)
             for k in T.Pipelined(3, num_stages=num_stages):
-                T.copy(A[k, :], shared)
+                if coalesced_width is None:
+                    T.copy(A[k, :], shared, prefer_instruction=prefer)
+                else:
+                    T.copy(
+                        A[k, :],
+                        shared,
+                        prefer_instruction=prefer,
+                        coalesced_width=coalesced_width,
+                    )
                 if consumer_kind == "tile_copy":
                     T.copy(shared, B[k, :])
                 elif consumer_kind == "Parallel":
@@ -139,6 +155,38 @@ def _copy_pipeline(dtype="float16", width=64, consumer_kind="tile_copy", num_sta
                 else:
                     for i in T.unroll(width):
                         B[k, i] = shared[i]
+
+    return main
+
+
+def _source_pointer(buffer, pointer_kind):
+    if pointer_kind == "data":
+        return buffer.data
+    if pointer_kind == "access_ptr":
+        return buffer.access_ptr("w")
+    return T.address_of(buffer[0, 0])
+
+
+def _warp_query_pipeline(warp_query, location):
+    @T.prim_func
+    def main(
+        A: T.Tensor((3, 64), T.float16),
+        B: T.Tensor((3, 64), T.float16),
+        Flag: T.Tensor((1,), T.int32),
+    ):
+        with T.Kernel(1, threads=THREADS):
+            shared = T.alloc_shared((64,), T.float16)
+            if location == "prelude" and warp_query() == 0:
+                Flag[0] = 7
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :], shared)
+                T.copy(shared, B[k, :])
+                if location == "loop":
+                    for _ in T.serial(1):
+                        if warp_query() == 0:
+                            Flag[0] = 7
+            if location == "postlude" and warp_query() == 0:
+                Flag[0] = 7
 
     return main
 
@@ -372,6 +420,29 @@ def test_unaligned_subword_pipeline_falls_back_and_lowers(dtype):
     assert artifact.kernel_source
 
 
+def test_explicit_scalar_width_subword_pipeline_falls_back_and_lowers():
+    main = _copy_pipeline(dtype="uint8", width=65, coalesced_width=1)
+    config = {"tl.disable_aiu_lower": True}
+    original, transformed = _apply(main, config=config)
+    _assert_fallback(original, transformed)
+    with PPU_TARGET, tvm.transform.PassContext(config=config):
+        artifact = tilelang.lower(main, target=PPU_TARGET, enable_device_compile=False)
+    assert artifact.kernel_source
+
+
+def test_sync_pipeline_ignores_asymmetric_producer_configuration():
+    main = _copy_pipeline(threads=64, prefer="sync")
+    config = {
+        "tl.disable_aiu_lower": False,
+        tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 32,
+    }
+    original, transformed = _apply(main, config=config)
+    _assert_fallback(original, transformed)
+    with PPU_TARGET, tvm.transform.PassContext(config=config):
+        artifact = tilelang.lower(main, target=PPU_TARGET, enable_device_compile=False)
+    assert artifact.kernel_source
+
+
 @pytest.mark.parametrize("dtype", ["uint8", "uint16", "float16"])
 @pytest.mark.parametrize("consumer_kind", ["tile_copy", "Parallel", "serial", "unroll"])
 def test_aligned_pure_copy_and_consumer_loop_protocol(dtype, consumer_kind):
@@ -417,6 +488,69 @@ def test_multiple_producers_release_after_last_repeated_read():
     ]
 
 
+def test_nested_seq_pipeline_versions_every_producer_destination():
+    original = _materialize(_repeated_read_pipeline())["main"]
+
+    def nest_pipeline_body(node):
+        if not isinstance(node, tirx.For) or "num_stages" not in node.annotations:
+            return None
+        assert isinstance(node.body, tirx.SeqStmt)
+        statements = list(node.body.seq)
+        nested = tirx.SeqStmt(
+            [
+                tirx.SeqStmt(statements[:2]),
+                tirx.SeqStmt(statements[2:]),
+            ]
+        )
+        return tirx.For(
+            node.loop_var,
+            node.min,
+            node.extent,
+            node.kind,
+            nested,
+            annotations=node.annotations,
+        )
+
+    nested = original.with_body(tirx.stmt_functor.ir_transform(original.body, None, nest_pipeline_body, ["tirx.For"]))
+    with tvm.transform.PassContext(config={"tl.disable_aiu_lower": True}):
+        transformed = ppu_ffi.ProducerConsumerWarpSpecialized()(tvm.IRModule.from_expr(nested))["main"]
+    assert int(transformed.attrs["tl.ppu_ws_applied"]) == 1
+    producer, _ = _split(transformed)
+    stage = producer.loop_var % STAGES
+    for name in ("A_shared", "B_shared"):
+        buffer = _buffer(transformed, name)
+        assert int(buffer.shape[0]) == STAGES
+        loads = [load for load in collect_nodes(transformed, tirx.BufferLoad) if load.buffer.data.same_as(buffer.data)]
+        assert loads
+        for load in loads:
+            assert len(load.indices) == 2
+            tvm.ir.assert_structural_equal(load.indices[0], stage)
+
+
+def test_tileop_scalar_read_delays_empty_release():
+    @T.prim_func
+    def main(
+        A: T.Tensor((3, 64), T.float16),
+        B: T.Tensor((3, 64), T.float16),
+        C: T.Tensor((3, 64), T.float16),
+    ):
+        with T.Kernel(1, threads=THREADS):
+            shared = T.alloc_shared((64,), T.float16)
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :], shared)
+                T.copy(shared, B[k, :])
+                T.fill(C[k, :], shared[0])
+
+    _, transformed = _apply(main, config={"tl.disable_aiu_lower": True})
+    _, consumer = _split(transformed)
+    assert _op_names(consumer) == [
+        "tl.mbarrier_wait_parity",
+        "tl.tileop.copy",
+        "tl.tileop.fill",
+        "tirx.ptx_arrive_barrier",
+    ]
+
+
 def test_cp_async_pipeline_protocol_and_consumer_remap():
     _, transformed = _apply(_matmul(), config={"tl.disable_aiu_lower": True})
     _assert_cp_async(transformed)
@@ -439,6 +573,45 @@ def test_pipeline_protocol_preserves_explicit_preferences():
     _assert_aiu(explicit_aiu, automatic=False)
 
 
+@pytest.mark.parametrize("prefer", [None, "cp_async"], ids=["automatic", "cp_async"])
+def test_async_copy_opt_out_excludes_cp_async_ws(prefer):
+    original, transformed = _apply(
+        _matmul(prefer_a=prefer, prefer_b=prefer),
+        config={"tl.disable_aiu_lower": True, "tl.enable_async_copy": False},
+    )
+    _assert_fallback(original, transformed)
+
+
+def test_async_copy_opt_out_preserves_explicit_aiu():
+    _, transformed = _apply(
+        _matmul(prefer_a="aiu", prefer_b="aiu"),
+        config={"tl.disable_aiu_lower": False, "tl.enable_async_copy": False},
+    )
+    _assert_aiu(transformed, automatic=False)
+
+
+def test_async_copy_opt_out_preserves_explicit_async_copy():
+    @T.prim_func
+    def main(A: T.Tensor((3, 64), T.float16), B: T.Tensor((3, 64), T.float16)):
+        with T.Kernel(1, threads=THREADS):
+            shared = T.alloc_shared((64,), T.float16)
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :], shared, annotations={"is_async_copy": 1})
+                T.copy(shared, B[k, :])
+
+    _, transformed = _apply(
+        main,
+        config={"tl.disable_aiu_lower": True, "tl.enable_async_copy": False},
+    )
+    producer, _ = _split(transformed)
+    assert _op_names(producer) == [
+        "tl.mbarrier_wait_parity",
+        "tl.tileop.copy",
+        "tirx.ptx_commit_group",
+        "tl.ptx_cp_async_barrier_noinc",
+    ]
+
+
 @pytest.mark.parametrize("producer_kind", ["cp_async", "aiu"])
 @pytest.mark.parametrize("producer_threads", [32, 64])
 @pytest.mark.parametrize("consumer_threads", [128, 256])
@@ -452,6 +625,35 @@ def test_asymmetric_pipeline_protocol(producer_kind, producer_threads, consumer_
     )
     assertion = _assert_aiu if producer_kind == "aiu" else _assert_cp_async
     assertion(transformed, producer_threads, consumer_threads)
+
+
+@pytest.mark.parametrize(
+    "warp_query",
+    [T.get_warp_idx, T.get_warp_idx_sync, T.get_warp_group_idx],
+    ids=["warp", "warp_sync", "warp_group"],
+)
+@pytest.mark.parametrize("producer_threads", [0, 32])
+@pytest.mark.parametrize("location", ["prelude", "loop", "postlude"])
+def test_implicit_warp_query_falls_back_transactionally(warp_query, producer_threads, location):
+    original, transformed = _apply(
+        _warp_query_pipeline(warp_query, location),
+        config={
+            "tl.disable_aiu_lower": True,
+            tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: producer_threads,
+        },
+    )
+    _assert_fallback(original, transformed)
+
+
+def test_warp_zero_store_generates_source_after_fallback():
+    config = {
+        "tl.disable_aiu_lower": True,
+        tilelang.ppu.PassConfigKey.TL_PPU_WS_PRODUCER_THREADS: 32,
+    }
+    main = _warp_query_pipeline(T.get_warp_idx, "postlude")
+    with PPU_TARGET, tvm.transform.PassContext(config=config):
+        artifact = tilelang.lower(main, target=PPU_TARGET, enable_device_compile=False)
+    assert artifact.kernel_source
 
 
 @pytest.mark.parametrize("producer_threads", [32, 64])
@@ -512,6 +714,27 @@ def test_fallback_is_transactional(kwargs, config, pipeline_loops):
     _assert_fallback(original, transformed, pipeline_loops)
 
 
+def test_function_non_restrict_params_fall_back_transactionally():
+    main = _copy_pipeline()
+    main = main.with_attr("tl.non_restrict_params", [main.params[0]])
+    original, transformed = _apply(main, config={"tl.disable_aiu_lower": False})
+    _assert_fallback(original, transformed)
+
+
+def test_block_non_restrict_params_fall_back_transactionally():
+    @T.prim_func
+    def main(A: T.Tensor((3, 64), T.float16), B: T.Tensor((3, 64), T.float16)):
+        with T.Kernel(1, threads=THREADS):
+            T.annotate_restrict_buffers(A, B)
+            shared = T.alloc_shared((64,), T.float16)
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :], shared)
+                T.copy(shared, B[k, :])
+
+    original, transformed = _apply(main, config={"tl.disable_aiu_lower": False})
+    _assert_fallback(original, transformed)
+
+
 def test_nested_pipeline_block_does_not_expand_outer_thread_scope():
     @T.prim_func
     def main(
@@ -532,7 +755,8 @@ def test_nested_pipeline_block_does_not_expand_outer_thread_scope():
     _assert_fallback(original, transformed)
 
 
-def test_opaque_destination_pointer_falls_back_transactionally():
+@pytest.mark.parametrize("pointer_kind", ["data", "address_of"])
+def test_opaque_destination_pointer_falls_back_transactionally(pointer_kind):
     @T.prim_func
     def main(A: T.Tensor((3, 64), T.float16), B: T.Tensor((3, 64), T.float16)):
         with T.Kernel(1, threads=THREADS):
@@ -540,30 +764,45 @@ def test_opaque_destination_pointer_falls_back_transactionally():
             for k in T.Pipelined(3, num_stages=STAGES):
                 T.copy(A[k, :], shared)
                 T.copy(shared, B[k, :])
-                T.evaluate(T.call_extern("handle", "opaque_consume", shared.data, shared[0]))
+                pointer = shared.data if pointer_kind == "data" else T.address_of(shared[0])
+                T.evaluate(T.call_extern("handle", "opaque_consume", pointer))
 
     original, transformed = _apply(main, config={"tl.disable_aiu_lower": False})
     _assert_fallback(original, transformed)
 
 
+def test_unrelated_address_of_does_not_block_ws():
+    @T.prim_func
+    def main(A: T.Tensor((3, 64), T.float16), B: T.Tensor((3, 64), T.float16)):
+        with T.Kernel(1, threads=THREADS):
+            shared = T.alloc_shared((64,), T.float16)
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :], shared)
+                T.copy(shared, B[k, :])
+                T.evaluate(T.call_extern("handle", "opaque_consume", T.address_of(B[k, 0])))
+
+    _, transformed = _apply(main, config={"tl.disable_aiu_lower": True})
+    assert int(transformed.attrs["tl.ppu_ws_applied"]) == 1
+
+
 @pytest.mark.parametrize("location", ["prelude", "consumer", "postlude"])
-@pytest.mark.parametrize("pointer_kind", ["data", "access_ptr"])
+@pytest.mark.parametrize("pointer_kind", ["data", "access_ptr", "address_of"])
 def test_source_pointer_write_falls_back_transactionally(location, pointer_kind):
     @T.prim_func
     def main(A: T.Tensor((3, 64), T.float16), B: T.Tensor((3, 64), T.float16)):
         with T.Kernel(1, threads=THREADS):
             shared = T.alloc_shared((64,), T.float16)
             if location == "prelude":
-                pointer = A.data if pointer_kind == "data" else A.access_ptr("w")
+                pointer = _source_pointer(A, pointer_kind)
                 T.evaluate(T.call_extern("handle", "update_input", pointer))
             for k in T.Pipelined(3, num_stages=STAGES):
                 T.copy(A[k, :], shared)
                 T.copy(shared, B[k, :])
                 if location == "consumer":
-                    pointer = A.data if pointer_kind == "data" else A.access_ptr("w")
+                    pointer = _source_pointer(A, pointer_kind)
                     T.evaluate(T.call_extern("handle", "update_input", pointer))
             if location == "postlude":
-                pointer = A.data if pointer_kind == "data" else A.access_ptr("w")
+                pointer = _source_pointer(A, pointer_kind)
                 T.evaluate(T.call_extern("handle", "update_input", pointer))
 
     original, transformed = _apply(main, config={"tl.disable_aiu_lower": False})
@@ -612,6 +851,37 @@ def test_explicit_destination_access_ptr_keeps_stage_and_release_protocol():
 def test_alias_and_producer_dependency_guards(kwargs):
     original, transformed = _apply(_matmul(**kwargs), config={"tl.disable_aiu_lower": False})
     _assert_fallback(original, transformed)
+
+
+@pytest.mark.parametrize(("strides", "applied"), [((1, 2), False), ((32, 1), True)])
+def test_explicit_stride_multi_versioning_requires_compact_row_major(strides, applied):
+    @T.prim_func
+    def main(
+        A: T.Tensor((3, 2, 32), T.float16),
+        B: T.Tensor((3, 2, 32), T.float16),
+    ):
+        with T.Kernel(1, threads=THREADS):
+            shared = T.sblock_alloc_buffer(
+                (2, 32),
+                T.float16,
+                strides=strides,
+                scope="shared",
+                align=128,
+            )
+            for k in T.Pipelined(3, num_stages=STAGES):
+                T.copy(A[k, :, :], shared)
+                T.copy(shared, B[k, :, :])
+
+    original, transformed = _apply(main, config={"tl.disable_aiu_lower": True})
+    if applied:
+        assert int(transformed.attrs["tl.ppu_ws_applied"]) == 1
+        assert [int(value) for value in _buffer(transformed, "shared").shape] == [
+            STAGES,
+            2,
+            32,
+        ]
+    else:
+        _assert_fallback(original, transformed)
 
 
 def test_asymmetric_producer_thread_dependency_falls_back():

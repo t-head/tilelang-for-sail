@@ -26,7 +26,8 @@ TL_DEVICE uint32_t mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit) {
                "ppu.selp.b32 %0, 1, 0, P1; \n\t"
                "}\n"
                : "=r"(waitComplete)
-               : "r"(smem_int_ptr), "r"(phase_bit));
+               : "r"(smem_int_ptr), "r"(phase_bit)
+               : "memory");
   return waitComplete;
 }
 
@@ -42,12 +43,16 @@ TL_DEVICE void mbarrier_wait(uint64_t &smem_barrier, int phase_bit) {
                "ppu.bra                   LAB_WAIT;\n"
                "DONE:\n"
                "}\n" ::"r"(smem_int_ptr),
-               "r"(phase_bit), "r"(ticks));
+               "r"(phase_bit), "r"(ticks)
+               : "memory");
 }
 
 TL_DEVICE void mbarrier_arrive(uint64_t &smem_barrier) {
   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
-  asm volatile("ppu.awbar.arrive.shared.b64 _, [%0];" : : "r"(smem_int_ptr));
+  asm volatile("ppu.awbar.arrive.shared.b64 _, [%0];"
+               :
+               : "r"(smem_int_ptr)
+               : "memory");
 }
 
 template <typename BarrierType = uint64_t>

@@ -38,6 +38,8 @@ ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
 
 bool IsPPUWSProducer(PPUWSTileStmtKind kind);
 
+void FlattenPPUWSSeqStmt(const Stmt &stmt, Array<Stmt> *out);
+
 // Includes synchronization, raw async-copy operations, and AIU instructions:
 // their explicit protocols cannot be combined with automatically inserted WS.
 bool IsPPUWSControlCall(const CallNode *call);

@@ -7,6 +7,7 @@
 
 #include <tvm/tirx/builtin.h>
 #include <tvm/tirx/stmt_functor.h>
+#include <tvm/tirx/transform.h>
 
 #include <utility>
 
@@ -56,8 +57,10 @@ ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
         "PPU WS producers must be same-dtype global->shared copies"};
     return result;
   }
+  bool prefer_cp_async = false;
   if (auto prefer = copy->annotations.Get("prefer_instruction")) {
     const auto *name = prefer.value().as<StringImmNode>();
+    prefer_cp_async = name != nullptr && name->value == "cp_async";
     if (name != nullptr && name->value != "cp_async" && name->value != "aiu") {
       result.selection = {
           CopyInst::kInvalid, false,
@@ -66,9 +69,30 @@ ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
     }
   }
 
+  const bool automatic = !copy->annotations.count("prefer_instruction");
+  bool explicit_async_semantics = false;
+  for (const char *key : {"is_async_copy", "force_cp_async",
+                          attr::kAsyncCopyNoImplicitCommitWait}) {
+    if (auto value = copy->annotations.Get(key)) {
+      if (const auto *flag = value.value().as<IntImmNode>()) {
+        explicit_async_semantics = explicit_async_semantics || flag->value != 0;
+      }
+    }
+  }
+  bool enable_async_copy = tvm::transform::PassContext::Current()
+                               ->GetConfig<Bool>(kEnableAsyncCopy, Bool(true))
+                               .value();
+  if (!explicit_async_semantics && !enable_async_copy &&
+      (automatic || prefer_cp_async)) {
+    result.selection = {
+        CopyInst::kInvalid, false,
+        "Automatic and preferred cp.async PPU WS copies require "
+        "tl.enable_async_copy"};
+    return result;
+  }
+
   // Sub-byte asynchronous legality depends on the inferred shared layout.
-  if (!copy->annotations.count("prefer_instruction") &&
-      copy->src->dtype.bits() < 8) {
+  if (automatic && copy->src->dtype.bits() < 8) {
     result.selection = {
         CopyInst::kInvalid, false,
         "Automatic sub-byte PPU WS copies use non-WS layout fallback"};
@@ -89,7 +113,6 @@ ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
     return result;
   }
 
-  bool automatic = !copy->annotations.count("prefer_instruction");
   if (result.selection.inst == CopyInst::kCPAsync ||
       (automatic && result.selection.inst == CopyInst::kAiuLoad)) {
     if (PPUWSCopyRequiresSynchronousCPAsync(*probe, producer_threads,
@@ -115,6 +138,16 @@ ClassifyPPUWSCopy(const Copy &copy, Target target, int producer_threads,
 bool IsPPUWSProducer(PPUWSTileStmtKind kind) {
   return kind == PPUWSTileStmtKind::kCpAsyncProducer ||
          kind == PPUWSTileStmtKind::kAiuProducer;
+}
+
+void FlattenPPUWSSeqStmt(const Stmt &stmt, Array<Stmt> *out) {
+  if (const auto *seq = stmt.as<SeqStmtNode>()) {
+    for (const Stmt &child : seq->seq) {
+      FlattenPPUWSSeqStmt(child, out);
+    }
+  } else {
+    out->push_back(stmt);
+  }
 }
 
 bool IsPPUWSControlCall(const CallNode *call) {

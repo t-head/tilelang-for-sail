@@ -23,6 +23,7 @@
 #include "op/operator.h"
 #include "op/utils.h"
 #include "transform/common/pipeline_utils.h"
+#include "ws_analysis.h"
 
 namespace tvm {
 namespace tl {
@@ -41,6 +42,27 @@ bool ShapesEqual(const Array<PrimExpr> &lhs, const Array<PrimExpr> &rhs,
   for (size_t i = 0; i < lhs.size(); ++i) {
     if (!analyzer->CanProveEqual(lhs[i], rhs[i])) {
       return false;
+    }
+  }
+  return true;
+}
+
+bool HasCompactRowMajorStrides(const Buffer &buffer) {
+  if (buffer->strides.empty()) {
+    return true;
+  }
+  if (buffer->shape.empty() || buffer->strides.size() != buffer->shape.size()) {
+    return false;
+  }
+  arith::Analyzer analyzer;
+  PrimExpr expected = make_const(buffer->strides.back().dtype(), 1);
+  for (size_t i = buffer->shape.size(); i-- > 0;) {
+    if (!analyzer.CanProveEqual(buffer->strides[i], expected)) {
+      return false;
+    }
+    if (i != 0) {
+      expected = buffer->strides[i] *
+                 tvm::cast(buffer->strides[i].dtype(), buffer->shape[i]);
     }
   }
   return true;
@@ -175,10 +197,9 @@ private:
       }
       break;
     }
-    if (const auto *seq = current.as<SeqStmtNode>()) {
-      return seq->seq;
-    }
-    return {current};
+    Array<Stmt> statements;
+    FlattenPPUWSSeqStmt(current, &statements);
+    return statements;
   }
 
   Array<Buffer> CollectScopedBuffers() const {
@@ -255,7 +276,11 @@ private:
       bool found_allocation = false;
       for (const Buffer &buffer : scoped_buffers) {
         if (buffer->data.same_as(copy->dst->data)) {
-          versioned_buffers.push_back(buffer);
+          if (HasCompactRowMajorStrides(buffer)) {
+            versioned_buffers.push_back(buffer);
+          } else {
+            valid_ = false;
+          }
           found_allocation = true;
           break;
         }

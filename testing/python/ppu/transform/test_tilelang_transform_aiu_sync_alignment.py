@@ -72,10 +72,20 @@ def _events(stmt, conditions):
             nested["_iteration"] = iteration
             events.extend(_events(stmt.body, nested))
     elif isinstance(stmt, tir.While):
-        for iteration in range(conditions[stmt.condition.name]):
+        condition_reads = []
+
+        def collect_condition_read(node):
+            if isinstance(node, tir.BufferLoad):
+                condition_reads.append(("read", node.buffer.name))
+
+        tir.stmt_functor.post_order_visit(stmt.condition, collect_condition_read)
+        trips = conditions[stmt.condition.name] if isinstance(stmt.condition, tir.Var) else conditions["while_trips"]
+        for iteration in range(trips):
+            events.extend(condition_reads)
             nested = dict(conditions)
             nested["_iteration"] = iteration
             events.extend(_events(stmt.body, nested))
+        events.extend(condition_reads)
     elif isinstance(stmt, tir.Bind):
         aliases = conditions.setdefault("aliases", {})
         if isinstance(stmt.value, tir.Call):
@@ -235,6 +245,44 @@ def test_while_synchronous_release_drains_aiu(op_name):
             ]
             + [("release", op_name)] * trips
         )
+
+
+@pytest.mark.parametrize("condition_buffer", ["X", "Y"])
+@pytest.mark.parametrize("trips", [0, 2])
+@pytest.mark.parametrize("sequence_body", [False, True])
+def test_while_backedge_waits_before_buffer_condition(condition_buffer, trips, sequence_body):
+    src = tir.Var("src", "handle")
+    x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
+    condition = (x if condition_buffer == "X" else y)[0] != 0
+    body = tir.SeqStmt([tir.Evaluate(0), _load(x, src)]) if sequence_body else _load(x, src)
+    func = tir.PrimFunc([src, x.data, y.data], tir.While(condition, body))
+    result = _inject(func)
+    iteration = [("load", "X"), ("commit", None)]
+    if condition_buffer == "X":
+        iteration.append(("wait", 0))
+    else:
+        # Keep the existing reload wait, but do not add a condition-only wait.
+        iteration.insert(0, ("wait", 0))
+    assert _events(result.body, {"while_trips": trips}) == [("read", condition_buffer)] + (iteration + [("read", condition_buffer)]) * trips
+
+
+@pytest.mark.parametrize("trips", [0, 2])
+def test_while_condition_still_drains_incoming_group(trips):
+    src = tir.Var("src", "handle")
+    x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
+    loop = tir.While(x[0] != 0, tir.Evaluate(y[0]))
+    func = tir.PrimFunc([src, x.data, y.data], tir.SeqStmt([_load(x, src), loop]))
+    result = _inject(func)
+    assert (
+        _events(result.body, {"while_trips": trips})
+        == [
+            ("load", "X"),
+            ("commit", None),
+            ("wait", 0),
+            ("read", "X"),
+        ]
+        + [("read", "Y"), ("read", "X")] * trips
+    )
 
 
 def test_while_backedge_drains_before_synchronous_release_and_reload():
@@ -584,6 +632,29 @@ def test_straight_line_loads_keep_precise_waits():
         ("read", "X"),
         ("wait", 0),
         ("read", "Y"),
+    ]
+
+
+@pytest.mark.parametrize("handle_alias", [False, True])
+def test_pointer_alias_collection_ignores_scalars_but_resolves_handles(handle_alias):
+    src = tir.Var("src", "handle")
+    index = tir.Var("index", "int32")
+    p = tir.Var("p", "handle")
+    x, y = [tir.decl_buffer((128,), "uint8", name=name, scope="shared") for name in ("X", "Y")]
+    statements = [tir.Bind(index, tir.IntImm("int32", 0))]
+    pointer = None
+    if handle_alias:
+        statements.append(tir.Bind(p, x.access_ptr("w")))
+        pointer = p
+    statements += [_load(x, src, pointer=pointer), tir.Evaluate(y[index]), tir.Evaluate(x[0])]
+    func = tir.PrimFunc([src, x.data, y.data], tir.SeqStmt(statements))
+    result = _inject(func)
+    assert _events(result.body, {}) == [
+        ("load", "X"),
+        ("commit", None),
+        ("read", "Y"),
+        ("wait", 0),
+        ("read", "X"),
     ]
 
 

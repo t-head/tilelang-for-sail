@@ -438,6 +438,13 @@ bool PPUWSCopyRequiresSynchronousCPAsync(
     const CopyNode &op, int producer_threads,
     const Map<Var, Layout> &annotated_layouts) {
   ICHECK_GT(producer_threads, 0);
+  bool subword = IsSupportedPPUSubwordAsyncCopyType(op.src->dtype);
+  if (subword && (op.annotations.count(attr::kCoalescedWidth) ||
+                  op.annotations.count(attr::kParallelLoopLayout))) {
+    // Width/layout hints can reduce the actual transaction below cp.async's
+    // minimum.
+    return true;
+  }
   if (!IsPPUSubwordAsyncCopyAutoWidthCandidate(op, CopyInst::kCPAsync)) {
     return false;
   }
