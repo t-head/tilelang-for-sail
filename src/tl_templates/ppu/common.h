@@ -11,6 +11,7 @@
 #define __volatile__ volatile
 #endif
 
+#include "api_builtin.h"
 #include "atomic.h"
 #include <cute/arch/util.hpp>
 #include <cutlass/fast_math.h>
