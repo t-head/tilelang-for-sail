@@ -2709,7 +2709,6 @@ void CodeGenTileLangCUDA::PrintVecStore(const BufferNode *buffer, DataType t,
  *            member stream instead).
  */
 void CodeGenTileLangCUDA::VisitExpr_(const CallNode *op, std::ostream &os) {
-  tl::EnsureDeviceAtomicScope(op, "CUDA");
   if (op->op.same_as(builtin::bitwise_not()) && op->dtype.is_bool()) {
     ICHECK_EQ(op->args.size(), 1U);
     // C++ promotes bool to int for ~, producing -1/-2 instead of a bool.

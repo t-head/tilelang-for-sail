@@ -231,45 +231,14 @@ TIR_DEFINE_TL_BUILTIN(atomic_addx4_ret_elem_op)
                                Integer(CallEffectKind::kOpaque));
 
 TIR_DEFINE_TL_BUILTIN(atomic_load_elem_op)
-    .set_num_inputs(-1)
+    .set_num_inputs(2)
     .set_attr<TCallEffectKind>("TCallEffectKind",
                                Integer(CallEffectKind::kOpaque));
 
 TIR_DEFINE_TL_BUILTIN(atomic_store_elem_op)
-    .set_num_inputs(-1)
+    .set_num_inputs(3)
     .set_attr<TCallEffectKind>("TCallEffectKind",
                                Integer(CallEffectKind::kOpaque));
-
-std::string GetAtomicScope(const CallNode *call) {
-  const bool is_load = call->op.same_as(atomic_load_elem_op());
-  if (!is_load && !call->op.same_as(atomic_add_elem_op()) &&
-      !call->op.same_as(atomic_add_ret_elem_op()) &&
-      !call->op.same_as(atomic_store_elem_op())) {
-    return "device";
-  }
-  const size_t scope_index = is_load ? 2 : 3;
-  const size_t min_args = call->op.same_as(atomic_store_elem_op()) ? 3 : 2;
-  ICHECK(call->args.size() >= min_args && call->args.size() <= scope_index + 1)
-      << call->op << " expects " << min_args << " to " << scope_index + 1
-      << " arguments, got " << call->args.size();
-  if (call->args.size() <= scope_index) {
-    return "device";
-  }
-  const auto *scope = call->args[scope_index].as<StringImmNode>();
-  ICHECK(scope && (scope->value == "block" || scope->value == "device" ||
-                   scope->value == "system"))
-      << call->op
-      << " scope must be a constant string: block, device or system";
-  return scope->value;
-}
-
-void EnsureDeviceAtomicScope(const CallNode *call, const char *backend) {
-  const std::string scope = GetAtomicScope(call);
-  ICHECK(scope == "device")
-      << "Non-device-scope atomics are not implemented by the " << backend
-      << " backend (got scope=\"" << scope
-      << "\"); block and system scope require the PPU backend";
-}
 
 TIR_DEFINE_TL_BUILTIN(atomic_or_elem_op)
     .set_num_inputs(3)

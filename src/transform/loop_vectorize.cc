@@ -738,6 +738,7 @@ private:
   }
 
   PrimExpr VisitExpr_(const CallNode *node) final {
+    auto optional_op = node->op.as<Op>();
     if (node->op == builtin::if_then_else()) {
       CheckConditionVectorized(node->args[0]);
       VisitWithoutCastWidthConstraints_({node->args[0]});
@@ -765,7 +766,7 @@ private:
       buffer_vector_infos_.push_back(
           {Buffer(), vectorize_length, false, {}, /*is_cast=*/false});
       return arith::IRMutatorWithAnalyzer::VisitExpr_(node);
-    } else if (tl::GetAtomicScope(node) != "device") {
+    } else if (optional_op && tl::IsScalarAtomic(optional_op.value())) {
       buffer_vector_infos_.push_back({Buffer(), 1, false, {}});
     } else if (node->op == tl::atomic_add_elem_op()) {
       ICHECK_GE(node->args.size(), 2U)
@@ -812,7 +813,6 @@ private:
     OpAttrMap<TVectorizable> op_vectorizable_ =
         Op::GetAttrMap<TVectorizable>("TVectorizable");
 
-    auto optional_op = node->op.as<Op>();
     bool vectorizable = op_vectorizable_.get(optional_op.value(), false) &&
                         !node->dtype.is_scalable_vector();
     if (vectorizable) {

@@ -8,7 +8,7 @@ import tilelang.ppu.language as T
 import tilelang.testing
 
 
-PPU_TARGET = "ppu"
+PPU_TARGET = {"kind": "ppu", "arch": "ppu_15"}
 
 
 @tilelang.testing.requires_ppu_compute_version_ge(1, 5)
@@ -97,7 +97,7 @@ def _block_add_orders_kernel(dtype):
 _BLOCK_ADD_DTYPES = ["int32", "uint32", "int64", "uint64", "float32", "float64"]
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("dtype", _BLOCK_ADD_DTYPES)
 def test_block_atomic_add_codegen(dtype):
     source = tilelang.lower(_block_add_orders_kernel(dtype), target=PPU_TARGET, enable_device_compile=False).kernel_source
@@ -219,7 +219,7 @@ def test_block_atomic_add_loop_runtime(vectorized):
     torch.testing.assert_close(previous, torch.arange(size, dtype=torch.int32, device="cuda"))
 
 
-@tilelang.testing.requires_ppu
+@tilelang.testing.requires_ppu(support_required="compile-only")
 @pytest.mark.parametrize("return_prev", [False, True])
 @pytest.mark.parametrize(
     ("dtype", "order", "message"),
@@ -236,7 +236,7 @@ def test_block_atomic_add_raw_ir_validation(dtype, order, message, return_prev):
                 T.evaluate(
                     T.call_intrin(
                         dtype if return_prev else "handle",
-                        Op.get("tl.atomic_add_ret_elem_op" if return_prev else "tl.atomic_add_elem_op"),
+                        Op.get("tl.ppu_atomic_add_ret_elem_op" if return_prev else "tl.ppu_atomic_add_elem_op"),
                         T.access_ptr(data[0], "rw"),
                         1,
                         order,

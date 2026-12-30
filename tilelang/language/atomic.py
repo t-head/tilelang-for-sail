@@ -21,7 +21,6 @@ _MEMORY_ORDER_ID_MAP = {
 
 _ATOMIC_LOAD_MEMORY_ORDERS = frozenset({"relaxed", "consume", "acquire", "seq_cst"})
 _ATOMIC_STORE_MEMORY_ORDERS = frozenset({"relaxed", "release", "seq_cst"})
-_ATOMIC_ADD_MEMORY_ORDERS = frozenset(_MEMORY_ORDER_ID_MAP)
 
 
 def _vector_atomic_return_dtype(dst: BufferLikeType | Var, lanes: int) -> DataType:
@@ -35,14 +34,6 @@ def _get_memory_order_id(operation: str, memory_order: str, valid_orders: frozen
     if memory_order not in valid_orders:
         raise ValueError(f"{operation} does not support memory_order={memory_order!r}; expected one of {sorted(valid_orders)}")
     return _MEMORY_ORDER_ID_MAP[memory_order]
-
-
-def _atomic_scope_args(scope: str) -> tuple[str, ...]:
-    """Keep the original intrinsic arity for device-scope operations."""
-    scopes = ("block", "device", "system")
-    if scope not in scopes:
-        raise ValueError(f"Unsupported memory scope {scope!r}; expected one of: {', '.join(scopes)}")
-    return () if scope == "device" else (scope,)
 
 
 def atomic_max(
@@ -227,7 +218,6 @@ def atomic_add(
     memory_order: str | None = None,
     return_prev: bool = False,
     annotations: dict | None = None,
-    scope: str = "device",
 ) -> PrimExpr:
     """
     Atomically add `value` into `dst`, returning a handle to the operation.
@@ -242,14 +232,6 @@ def atomic_add(
         annotations (Optional[dict]): Extra annotations for the tile-region path. Backend
             hints ride through this dict; the CUDA dialect (``tilelang.cuda.language.atomic_add``)
             exposes ``use_tma`` (sm90+ TMA cp.reduce) as a typed keyword instead.
-        scope (str): Memory visibility scope: ``"device"`` (default), ``"block"``, or ``"system"``.
-            Block and system scope are implemented by the PPU backend only and
-            require scalar operands.
-            Both scopes support 32/64-bit integer and floating-point types, including
-            ``return_prev=True``.
-            Initialize global 64-bit integer counters before kernel launch or with
-            ``atomic_store``: ordinary in-kernel stores can leave stale cached values
-            when mixed with block-scope atomics on PPU.
 
     Returns:
         PrimExpr: A handle representing the atomic addition operation, or the previous value if return_prev is True.
@@ -287,21 +269,6 @@ def atomic_add(
     src_extent = get_extent(value)
     dst_extent = get_extent(dst)
     ann = _normalize_annotations(annotations)
-
-    scope_args = _atomic_scope_args(scope)
-    if scope_args:
-        if src_extent is not None or dst_extent is not None:
-            raise NotImplementedError(f"{scope} scope is supported only for scalar atomic_add")
-        memory_order_id = _get_memory_order_id("atomic_add", "relaxed" if memory_order is None else memory_order, _ATOMIC_ADD_MEMORY_ORDERS)
-        return T.call_intrin(
-            dst.dtype if return_prev else "handle",
-            op.Op.get("tl.atomic_add_ret_elem_op") if return_prev else op.Op.get("tl.atomic_add_elem_op"),
-            T.access_ptr(dst, "rw"),
-            value,
-            memory_order_id,
-            *scope_args,
-            annotations=ann,
-        )
 
     # Thread-level atomic add, where both extent can't be inferred
     if dst_extent is None and src_extent is None:
@@ -425,23 +392,16 @@ def atomic_addx4(dst: BufferLikeType, value: BufferLikeType, return_prev: bool =
     return T.call_intrin(return_type, atomic_addx4_op, T.access_ptr(dst, "rw"), T.access_ptr(value, "r"))
 
 
-def atomic_load(
-    src: Buffer,
-    memory_order: str = "seq_cst",
-    scope: str = "device",
-) -> PrimExpr:
+def atomic_load(src: Buffer, memory_order: str = "seq_cst") -> PrimExpr:
     """
     Load a value from the given buffer using the specified atomic memory ordering.
 
     Performs an atomic load from `src` and returns a PrimExpr representing the loaded value.
     memory_order selects the ordering and must be one of: "relaxed", "consume", "acquire",
     or "seq_cst" (default).
-    scope may be "device" (default), "block", or "system";
-    block and system scope are implemented by the PPU backend only.
-    System scope supports 32/64-bit integer and floating-point types.
 
     Raises:
-        ValueError: If memory_order is not valid for an atomic load, or if scope is unknown.
+        ValueError: If memory_order is not valid for an atomic load.
 
     Note: atomic_load always returns the loaded value, so no return_prev parameter is needed.
 
@@ -470,22 +430,15 @@ def atomic_load(
         >>> counter = T.Tensor([1], "int64", name="counter")
         >>> current_count = atomic_load(counter, memory_order="relaxed")
     """
-    scope_args = _atomic_scope_args(scope)
     return T.call_intrin(
         src.dtype,
         op.Op.get("tl.atomic_load_elem_op"),
         T.access_ptr(src, "r"),
         _get_memory_order_id("atomic_load", memory_order, _ATOMIC_LOAD_MEMORY_ORDERS),
-        *scope_args,
     )
 
 
-def atomic_store(
-    dst: Buffer,
-    src: PrimExpr,
-    memory_order: str = "seq_cst",
-    scope: str = "device",
-) -> PrimExpr:
+def atomic_store(dst: Buffer, src: PrimExpr, memory_order: str = "seq_cst") -> PrimExpr:
     """
     Perform an atomic store of `src` into `dst` with the given memory ordering.
 
@@ -495,15 +448,12 @@ def atomic_store(
         memory_order (str, optional): Memory ordering name; one of "relaxed", "release",
             or "seq_cst". Defaults to "seq_cst".
             The name is mapped to an internal numeric ID used by the underlying runtime.
-        scope (str): Memory visibility scope: ``"device"`` (default), ``"block"``, or ``"system"``.
-            Block and system scope are implemented by the PPU backend only.
-            System scope supports 32/64-bit integer and floating-point types.
 
     Returns:
         PrimExpr: A handle representing the issued atomic store operation.
 
     Raises:
-        ValueError: If memory_order is not valid for an atomic store, or if scope is unknown.
+        ValueError: If memory_order is not valid for an atomic store.
 
     Note: atomic_store doesn't return a previous value, so no return_prev parameter is needed.
 
@@ -538,14 +488,12 @@ def atomic_store(
         >>> log_counter = T.Tensor([1], "int64", name="log_counter")
         >>> atomic_store(log_counter, 0)  # Reset counter atomically
     """
-    scope_args = _atomic_scope_args(scope)
     return T.call_intrin(
         "handle",
         op.Op.get("tl.atomic_store_elem_op"),
         T.access_ptr(dst, "w"),
         src,
         _get_memory_order_id("atomic_store", memory_order, _ATOMIC_STORE_MEMORY_ORDERS),
-        *scope_args,
     )
 
 

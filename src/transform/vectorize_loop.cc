@@ -732,10 +732,8 @@ public:
 
   // Call
   PrimExpr VisitExpr_(const CallNode *op) final {
-    // Non-device-scope atomics are scalar operations. Preserve every
-    // iteration's pointer, memory order and scope instead of packing or
-    // hoisting the call.
-    if (GetAtomicScope(op) != "device") {
+    auto optional_op = op->op.as<Op>();
+    if (optional_op && tl::IsScalarAtomic(optional_op.value())) {
       need_scalarize_ = true;
       return GetRef<PrimExpr>(op);
     }
@@ -771,7 +769,6 @@ public:
                op->op.same_as(tl::ptx_cp_async())) {
       return MutatePTXCPAsyncExpr_(op);
     }
-    auto optional_op = op->op.as<Op>();
     bool vectorizable = optional_op &&
                         op_vectorizable_.get(optional_op.value(), false) &&
                         !op->dtype.is_scalable_vector();
