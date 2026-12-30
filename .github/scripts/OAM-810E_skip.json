@@ -14863,30 +14863,6 @@
   },
   {
     "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[add]",
-    "extra_args": [],
-    "reason": "Still skipped on 810 with the device gates widened (other board: passed): gated by requires_ppu_compute_version_ge(1.5): the case exercises a PPU 1.5-only feature and this board is PPU 1.0, where the feature is absent. Root cause: PPU 1.0 lacks the hardware these cases need, which exists only on PPU 1.5"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[fma]",
-    "extra_args": [],
-    "reason": "Still skipped on 810 with the device gates widened (other board: passed): gated by requires_ppu_compute_version_ge(1.5): the case exercises a PPU 1.5-only feature and this board is PPU 1.0, where the feature is absent. Root cause: PPU 1.0 lacks the hardware these cases need, which exists only on PPU 1.5"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[mul]",
-    "extra_args": [],
-    "reason": "Still skipped on 810 with the device gates widened (other board: passed): gated by requires_ppu_compute_version_ge(1.5): the case exercises a PPU 1.5-only feature and this board is PPU 1.0, where the feature is absent. Root cause: PPU 1.0 lacks the hardware these cases need, which exists only on PPU 1.5"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
-    "test_filter": "test_ppu_f32x2_binary_ops_runtime[sub]",
-    "extra_args": [],
-    "reason": "Still skipped on 810 with the device gates widened (other board: passed): gated by requires_ppu_compute_version_ge(1.5): the case exercises a PPU 1.5-only feature and this board is PPU 1.0, where the feature is absent. Root cause: PPU 1.0 lacks the hardware these cases need, which exists only on PPU 1.5"
-  },
-  {
-    "file_path": "testing/python/ppu/language/test_ppu_scan_reduce.py",
     "test_filter": "test_ppu_reduce_fp32x2[max]",
     "extra_args": [],
     "reason": "Still skipped on 810 with the device gates widened (other board: passed): gated by requires_ppu_compute_version_ge(1.5): the case exercises a PPU 1.5-only feature and this board is PPU 1.0, where the feature is absent. Root cause: PPU 1.0 lacks the hardware these cases need, which exists only on PPU 1.5"
