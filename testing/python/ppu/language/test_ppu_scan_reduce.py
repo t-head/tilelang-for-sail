@@ -70,7 +70,7 @@ def test_ppu_reduce_fp32x2(operation):
     torch.testing.assert_close(dst, expected, atol=1e-4, rtol=1e-4)
 
 
-@tilelang.testing.requires_ppu_compute_version_ge(1, 5)
+@tilelang.testing.requires_ppu_compute_version_ge(1, 0)
 @pytest.mark.parametrize("operation", ["add", "sub", "mul", "fma"])
 def test_ppu_f32x2_binary_ops_runtime(operation):
     size = 64
@@ -94,11 +94,12 @@ def test_ppu_f32x2_binary_ops_runtime(operation):
                 dst[idx] = src[idx] * other[idx] + src[idx]
 
     compiled = tilelang.compile(kernel, target="ppu", execution_backend="tvm_ffi")
-    src = torch.randn(size, dtype=torch.float32, device="cuda")
-    other = torch.randn(size, dtype=torch.float32, device="cuda")
-    dst = torch.empty_like(src)
-    compiled(src, other, dst)
-    torch.cuda.synchronize()
+    src = torch.linspace(-2, 2, size, dtype=torch.float32)
+    other = torch.linspace(3, -1, size, dtype=torch.float32)
+    # The product rounds to -1 in FP32. Only fused multiply-add preserves the residual.
+    src[0], other[0] = 1 + 2**-13, -1 + 2**-13
+    dst = torch.empty_like(src, device="cuda")
+    compiled(src.cuda(), other.cuda(), dst)
     if operation == "add":
         expected = src + other
     elif operation == "sub":
@@ -106,5 +107,5 @@ def test_ppu_f32x2_binary_ops_runtime(operation):
     elif operation == "mul":
         expected = src * other
     else:
-        expected = src * other + src
-    torch.testing.assert_close(dst, expected, atol=1e-5, rtol=1e-5)
+        expected = (src.double() * other.double() + src.double()).float()
+    torch.testing.assert_close(dst.cpu(), expected, atol=0, rtol=0)

@@ -156,9 +156,6 @@ bool CanEmitPackedX2Math(DataType t, bool enable_f32x2) {
     return true;
   }
 
-  // Packed f32x2 math relies on the TIX .f32x2 instructions of ppu0015;
-  // it is only enabled there (see the requires_ppu_compute_version_ge(1, 5)
-  // f32x2 tests), other archs keep the scalar lowering.
   return enable_f32x2 && t.is_float() && t.bits() == 32;
 }
 
@@ -1168,7 +1165,7 @@ void CodeGenTileLangPPU::PrintVecBinaryOp(const std::string &op, DataType t,
                                           std::ostream &os) { // NOLINT(*)
   // Fast-path for packed x2 arithmetic (float32x2, bfloat16x2, float16x2).
   //
-  // For float32x2: TIX `.f32x2` instructions are available higher arch.
+  // HGCC can lower float2 helpers to scalar instructions on PPU0010.
   // For bfloat16x2 / float16x2: native packed half-precision instructions
   // (__hadd2, __hsub2, etc.) are available on PPU0010+ (bf16) / (fp16).
   // The tl::*2 C++ helpers have compile-time arch guards with scalar
