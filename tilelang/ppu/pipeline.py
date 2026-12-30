@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from tvm import IRModule, ir, s_tir, tirx
+from tvm.ir import CallingConv
 from tvm.target import Target
 from tvm.tirx import PrimFunc, SBlock
-from tvm.tirx.stmt_functor import post_order_visit
+from tvm.tirx.stmt_functor import ir_transform, post_order_visit
 
 import tilelang
 from tilelang.backend.pass_pipeline import PassPipeline
@@ -20,6 +21,12 @@ from tilelang.contrib.hgcc import (
     have_mbarrier,
     have_pdl,
 )
+from tilelang.engine.host_mapped import get_host_mapped_params
+from tilelang.jit.abi import CALLEE_ALLOCATED_OUTPUTS_ATTR, OUT_IDX_ATTR
+
+from . import _ffi_api
+
+_STREAM_DEVICE_TYPE = "tl.ppu.stream_device_type"
 
 
 def _module_has_shared_barrier(mod: IRModule) -> bool:
@@ -184,6 +191,72 @@ def PPUPassPipelineBodyPrologue(mod: IRModule, target: Target) -> IRModule:
     return mod
 
 
+def _MakePPUPackedAPI(mod: IRModule) -> IRModule:
+    packed = tilelang.transform.MakePackedAPI()(mod)
+    for gvar, signature in mod.functions.items():
+        if not isinstance(signature, PrimFunc) or not signature.attrs:
+            continue
+        host = packed[gvar]
+        if host.attrs.get("calling_conv") != CallingConv.C_PACKED_FUNC or signature.attrs.get("calling_conv") == CallingConv.C_PACKED_FUNC:
+            continue
+
+        params, buffers = signature.params, signature.buffer_map
+        outputs = set()
+        # Only MakePackedAPI's callee-allocated entry has a validated anchor.
+        if int(signature.attrs.get("tirx.is_entry_func", 0)) and int(signature.attrs.get(CALLEE_ALLOCATED_OUTPUTS_ATTR, 0)):
+            outputs = {int(i) % len(params) for i in signature.attrs[OUT_IDX_ATTR]}
+        host_mapped = {buffers[params[i]].data for i in get_host_mapped_params(signature)}
+        tensors = [p for i, p in enumerate(params) if i not in outputs and p in buffers and buffers[p].data not in host_mapped]
+        anchor_index = len(params) - len(outputs) if outputs else -1
+        if not tensors and anchor_index < 0:
+            continue
+
+        def bind_device(scope):
+            if scope.attr_key != "device_id":
+                return None
+            device_type = _ffi_api.SelectStreamDeviceType(tensors, host.params[1], anchor_index)
+            body = tirx.AttrStmt(scope.node, _STREAM_DEVICE_TYPE, device_type, scope.body)
+            return tirx.AttrStmt(scope.node, scope.attr_key, scope.value, body)
+
+        # Keep the decoded DLTensor handles live across Simplify.
+        body = ir_transform(host.body, bind_device, None, ["tirx.AttrStmt"])
+        packed.update_func(gvar, host.with_body(body))
+    return packed
+
+
+@tirx.transform.prim_func_pass(opt_level=0)
+def _ForwardPPUStreamContext(func, mod, _ctx):
+    if not func.attrs or func.attrs.get("calling_conv") != CallingConv.C_PACKED_FUNC:
+        return func
+
+    kernel_symbols = {
+        f.attrs["global_symbol"]
+        for f in mod.functions.values()
+        if isinstance(f, PrimFunc)
+        and f.attrs
+        and f.attrs.get("calling_conv") == CallingConv.DEVICE_KERNEL_LAUNCH
+        and f.attrs["target"].kind.name == "ppu"
+    }
+    call_packed = ir.Op.get("tirx.tvm_call_packed")
+
+    def forward(scope):
+        if scope.attr_key != _STREAM_DEVICE_TYPE:
+            return None
+
+        def append_device_type(call):
+            if not call.op.same_as(call_packed):
+                return None
+            symbol = call.args[0]
+            if isinstance(symbol, tirx.StringImm) and symbol.value in kernel_symbols:
+                return tirx.Call(call.dtype, call.op, [*call.args, scope.value], annotations=call.annotations, span=call.span)
+            return None
+
+        return ir_transform(scope.body, None, append_device_type, ["tirx.Call"])
+
+    body = ir_transform(func.body, forward, None, ["tirx.AttrStmt"])
+    return func if body.same_as(func.body) else func.with_body(body)
+
+
 def PPUPassPipelineBody(mod: IRModule, target: Target) -> IRModule:
     pass_ctx = tilelang.transform.get_pass_context()
 
@@ -276,9 +349,10 @@ def PPUPassPipelineBody(mod: IRModule, target: Target) -> IRModule:
     # Rewrite warp-aligned if-guards into scalar PPU uniform branches.
     mod = tilelang.ppu.transform.InjectPpuUniform()(mod)
 
-    mod = tilelang.transform.MakePackedAPI()(mod)
+    mod = _MakePPUPackedAPI(mod)
     mod = tilelang.transform.Simplify()(mod)
     mod = tilelang.transform.LowerDeviceKernelLaunch()(mod)
+    mod = _ForwardPPUStreamContext(mod)
 
     # @PPU-specific
     # Transform threadblock to persistent threadblock

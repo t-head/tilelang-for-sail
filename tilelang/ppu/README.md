@@ -80,7 +80,11 @@ kernel = tilelang.compile(
 
 ## Stream and device compatibility
 
-PPU uses `kDLPPU` internally, while the current Torch integration exposes PPU tensors as `kDLCUDA`. The conversion is kept at the TVM-FFI/MakePackedAPI boundary. A compatibility redirect for `kDLCUDA` stream operations is enabled **only** for PPU-only builds (`USE_PPU=ON` and `USE_CUDA=OFF`); it is disabled for PPU+CUDA builds so real CUDA execution is not redirected.
+PPU uses `kDLPPU` internally, while Torch exposes PPU tensors as `kDLCUDA`. Passing Torch PPU tensors as buffer parameters or as the allocator anchor of a callee-allocated entry inherits the current Torch stream, even when calling a TVM-FFI entry loaded from an exported library. The launcher selects the stream slot by the validated device tag. A null stream is the default stream, not a reason to try the other slot.
+
+Calls with only native PPU or host tensors use the PPU stream slot. TileLang's adapter binds that slot for signatures containing only host-mapped tensors and no allocator anchor. Direct callers of those signatures can bind it with `tvm.ffi.use_raw_stream` on `tvm.device(target.get_target_device_type(), device_id)`, since CPU tensors do not exchange an accelerator stream.
+
+When upgrading across a PPU ABI change, rebuild from clean pinned TVM, TVM-FFI, and DLPack sources, discard the old PPU JIT cache (or set `TILELANG_CACHE_DIR` to a fresh directory), and recompile and re-export PPU `.so` files built with the old ABI.
 
 HGRTC execution uses the caller's current device and stream. Device changes unload and reload the corresponding module and kernel handles instead of reusing device-0 state.
 

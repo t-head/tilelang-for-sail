@@ -54,7 +54,7 @@
         {
           "path": "3rdparty/tvm-ffi/3rdparty/dlpack/include/dlpack/dlpack.h",
           "before_sha256": "62052bef24bd69bb7b52e95428f9e99bd7951783850c36c5f2a41e71fd63c2fc",
-          "after_sha256": "2dce4da13e50fe353a8023b06fd780191620b868f7a755904250560e0d8855e9"
+          "after_sha256": "7e8eb7d3b25adf752e3564835b6daf479f6163d850a17ebc8c252f4ca36534c4"
         }
       ]
     },
@@ -71,19 +71,6 @@
           "path": "3rdparty/tvm-ffi/include/tvm/ffi/container/tensor.h",
           "before_sha256": "ecd08135109c2391c7247e3ab1744b97985c9ab287c148d810639f59b7276f0a",
           "after_sha256": "4bee7fdafa9fa59d151c60e899cad597c21902e90f51f1fb14bbc3bf08adc2a7"
-        }
-      ]
-    },
-    {
-      "id": "ppu-torch-cuda-stream-compat",
-      "path": "ppu/0003-torch-cuda-stream-compat.patch",
-      "migration_path": "ppu/0003-migrate-legacy-stream-redirect.patch",
-      "files": [
-        {
-          "path": "3rdparty/tvm-ffi/src/ffi/extra/env_context.cc",
-          "before_sha256": "941edd8415cca875c010f456f1f06f2f336b8978c64531f4953c1c4d848d490c",
-          "legacy_sha256": "64fceb597839bb1ff226bb0bbd4479f3c1b2a267d64a13f9e359449bf689b6a9",
-          "after_sha256": "2a5268d243b3d8b86b40f717a31ac04e53a425ae86348701b878e8b3e4c6c750"
         }
       ]
     }
