@@ -21,9 +21,14 @@ bfloat16_t fast_exp(bfloat16_t x) { return bfloat16_t(fast_exp(float(x))); }
 } // namespace cutlass
 
 namespace tl {
-TL_DEVICE float fast_rcp(float x) {
-  float ret;
-  asm volatile("ppu.rcp.approx.ftz.f32 %0, %1;" : "=f"(ret) : "f"(x));
-  return ret;
-}
+// Use the PPU SDK native reciprocal (__ppu_rcpf -> single v.rcp.f32) instead of
+// inline asm ppu.rcp.approx.ftz.f32, which expands to software FTZ emulation
+// instructions on PPU hardware without native FTZ rcp support.
+TL_DEVICE float fast_rcp(float x) { return __ppu_rcpf(x); }
+
+// Use the PPU SDK native base-2 exponential (__exp2f -> v.exp2.f32).
+TL_DEVICE float fast_exp2(float x) { return __exp2f(x); }
+
+// Use the PPU SDK native fast hyperbolic tangent (__ppu_tanhf).
+TL_DEVICE float fast_tanh(float x) { return __ppu_tanhf(x); }
 } // namespace tl

@@ -11,6 +11,7 @@
 #include <tvm/s_tir/stmt.h>
 #include <tvm/tirx/index_map.h>
 #include <tvm/tirx/op.h>
+#include <tvm/tirx/op_attr_types.h>
 #include <tvm/tirx/stmt_functor.h>
 
 #include <cmath>
@@ -24,6 +25,38 @@
 #include "op/builtin.h"
 #include "tix.h"
 #include "transform/common/attr.h"
+
+namespace tvm {
+namespace tl {
+namespace ppu {
+
+using namespace tirx;
+
+#define TIR_DEFINE_PPU_BUILTIN(OpName)                                         \
+  const Op &OpName() {                                                         \
+    static const Op &op = Op::Get("tl.ppu." #OpName);                          \
+    return op;                                                                 \
+  }                                                                            \
+  TVM_REGISTER_OP("tl.ppu." #OpName)                                           \
+      .set_attr<TScriptPrinterName>("TScriptPrinterName", "ppu." #OpName)
+
+TIR_DEFINE_PPU_BUILTIN(fast_exp2).set_num_inputs(1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_PPU_BUILTIN(fast_tanh).set_num_inputs(1).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kOpaque));
+
+TIR_DEFINE_PPU_BUILTIN(byte_perm).set_num_inputs(3).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kPure));
+
+TIR_DEFINE_PPU_BUILTIN(vmaxu2).set_num_inputs(2).set_attr<TCallEffectKind>(
+    "TCallEffectKind", Integer(CallEffectKind::kPure));
+
+#undef TIR_DEFINE_PPU_BUILTIN
+
+} // namespace ppu
+} // namespace tl
+} // namespace tvm
 
 namespace tvm {
 namespace codegen {
@@ -141,16 +174,13 @@ int GetTileLangCPAsyncTransferBytes(const CallNode *op) {
 
 bool CanEmitPackedX2Math(DataType t) {
   int lanes = t.lanes();
-  if (lanes < 2 || lanes % 2 != 0) {
-    return false;
-  }
-
   if (t.is_bfloat16() || t.is_float16()) {
-    return true;
+    return lanes == 2 || lanes == 4 || lanes == 6 || lanes == 8 ||
+           lanes == 12 || lanes == 16;
   }
 
   if (t.is_float() && t.bits() == 32) {
-    return true;
+    return lanes == 2 || lanes == 4 || lanes == 6 || lanes == 8;
   }
 
   return false;
@@ -1296,7 +1326,10 @@ void CodeGenTileLangPPU::PrintVecElemLoad(const std::string &vec, DataType t,
       os << "((" << type_name << ")(" << ac << " >> " << i % 8 * 8 << "))";
     }
   } else if (t.is_float16()) {
-    if (t.lanes() <= 8) {
+    if (t.lanes() == 2) {
+      enable_fp16_ = true;
+      os << "tl::from_uint1<__half2>(" << vec << ")." << access[i % 2];
+    } else if (t.lanes() <= 8) {
       os << "((half2*)(&(" << vec << "." << access[i / 2] << ")))->"
          << access[i % 2];
     } else {
@@ -1304,7 +1337,10 @@ void CodeGenTileLangPPU::PrintVecElemLoad(const std::string &vec, DataType t,
          << (i / 2 % 2) << ")->" << access[i % 2];
     }
   } else if (t.is_bfloat16()) {
-    if (t.lanes() <= 8) {
+    if (t.lanes() == 2) {
+      enable_bf16_ = true;
+      os << "tl::from_uint1<__ppu_bfloat162>(" << vec << ")." << access[i % 2];
+    } else if (t.lanes() <= 8) {
       os << "((ppu_bfloat162*)(&(" << vec << "." << access[i / 2] << ")))->"
          << access[i % 2];
     } else {
@@ -2284,12 +2320,31 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
     return;
   }
   if (op->op.same_as(tl::max_nan()) || op->op.same_as(tl::min_nan())) {
-    ICHECK_EQ(op->args.size(), 2);
     const bool is_max = op->op.same_as(tl::max_nan());
+    ICHECK_EQ(op->args.size(), 2U)
+        << "tl." << (is_max ? "max_nan" : "min_nan") << " expects 2 arguments";
     const DataType t = op->dtype;
     const char *f16_intrin = is_max ? "__hmax_nan" : "__hmin_nan";
-    const char *fallback = is_max ? "tl::fast_max" : "tl::fast_min";
 
+    if (t.is_bfloat16()) {
+      enable_bf16_ = true;
+    } else if (t.is_float16()) {
+      enable_fp16_ = true;
+    }
+
+    if ((t.is_float16() || t.is_bfloat16()) && t.lanes() == 2) {
+      const char *native_type = t.is_bfloat16() ? "__ppu_bfloat162" : "__half2";
+      const char *op_name = is_max ? "max2_nan" : "min2_nan";
+      os << "tl::to_uint1(tl::" << op_name << "(tl::from_uint1<" << native_type
+         << ">(" << PrintExpr(op->args[0]) << "), tl::from_uint1<"
+         << native_type << ">(" << PrintExpr(op->args[1]) << ")))";
+      return;
+    }
+    if ((t.is_float16() || t.is_bfloat16()) && CanEmitPackedX2Math(t)) {
+      PrintVecBinaryOp(is_max ? "max_nan" : "min_nan", t, op->args[0],
+                       op->args[1], os);
+      return;
+    }
     if (t.is_bfloat16() && t.is_scalar()) {
       os << "cutlass::bfloat16_t(" << f16_intrin << "("
          << "(" << PrintExpr(op->args[0]) << ").to_ppu_bfloat16(), "
@@ -2302,9 +2357,13 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
          << "(" << PrintExpr(op->args[1]) << ").to_half()))";
       return;
     }
-    os << fallback << "(" << PrintExpr(op->args[0]) << ", "
-       << PrintExpr(op->args[1]) << ")";
-    return;
+    if (t.is_float() && t.bits() == 32 && t.is_scalar()) {
+      os << (is_max ? "tl::max_nan_f32(" : "tl::min_nan_f32(")
+         << PrintExpr(op->args[0]) << ", " << PrintExpr(op->args[1]) << ")";
+      return;
+    }
+    LOG(FATAL) << "tl." << (is_max ? "max_nan" : "min_nan")
+               << " does not support dtype " << t << " on PPU";
   }
   if (op->op.same_as(builtin::ptx_cp_async())) {
     // args[0] = dst_access_ptr, args[1] = src_access_ptr, args[2] = bytes,
@@ -3148,6 +3207,38 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
         << mask_dtype;
     os << "tl::fns(" << PrintExpr(op->args[0]) << ", " << PrintExpr(op->args[1])
        << ", " << PrintExpr(op->args[2]) << ")";
+  } else if (op->op.same_as(tvm::tl::ppu::byte_perm())) {
+    ICHECK_EQ(op->args.size(), 3U)
+        << "tl.ppu.byte_perm expects three arguments: a, b, sel.";
+    ICHECK((op->dtype.is_int() || op->dtype.is_uint()) &&
+           op->dtype.bits() == 32 && op->dtype.is_scalar())
+        << "tl.ppu.byte_perm expects 32-bit scalar integer return dtype, got "
+        << op->dtype;
+    for (const PrimExpr &arg : op->args) {
+      DataType arg_dtype = arg.dtype();
+      ICHECK((arg_dtype.is_int() || arg_dtype.is_uint()) &&
+             arg_dtype.bits() == 32 && arg_dtype.is_scalar())
+          << "tl.ppu.byte_perm expects 32-bit scalar integer arguments, got "
+          << arg_dtype;
+    }
+    os << "__byte_perm(" << PrintExpr(op->args[0]) << ", "
+       << PrintExpr(op->args[1]) << ", " << PrintExpr(op->args[2]) << ")";
+  } else if (op->op.same_as(tvm::tl::ppu::vmaxu2())) {
+    ICHECK_EQ(op->args.size(), 2U)
+        << "tl.ppu.vmaxu2 expects two arguments: a, b.";
+    ICHECK((op->dtype.is_int() || op->dtype.is_uint()) &&
+           op->dtype.bits() == 32 && op->dtype.is_scalar())
+        << "tl.ppu.vmaxu2 expects 32-bit scalar integer return dtype, got "
+        << op->dtype;
+    for (const PrimExpr &arg : op->args) {
+      DataType arg_dtype = arg.dtype();
+      ICHECK((arg_dtype.is_int() || arg_dtype.is_uint()) &&
+             arg_dtype.bits() == 32 && arg_dtype.is_scalar())
+          << "tl.ppu.vmaxu2 expects 32-bit scalar integer arguments, got "
+          << arg_dtype;
+    }
+    os << "__vmaxu2(" << PrintExpr(op->args[0]) << ", "
+       << PrintExpr(op->args[1]) << ")";
   } else if (op->op.same_as(tl::ldg32())) {
     // Explicit 32-bit global memory load: load_global_32(ptr) or
     // load_global_32_conditional(ptr, pred)
@@ -3337,6 +3428,33 @@ void CodeGenTileLangPPU::VisitExpr_(const CallNode *op, std::ostream &os) {
                 src_dtype.lanes() * src_dtype.bits())
           << "reinterpret expects source and target to have the same number of "
              "bits";
+
+      // Fast register-only uint32 <-> float16x2/bfloat16x2 (uint1) reinterpret
+      // avoiding address-taken temporaries and pointer type-punning.
+      const bool src_is_half_x2 =
+          (src_dtype.is_float16() || src_dtype.is_bfloat16()) &&
+          src_dtype.lanes() == 2;
+      const bool tgt_is_half_x2 =
+          (tgt_dtype.is_float16() || tgt_dtype.is_bfloat16()) &&
+          tgt_dtype.lanes() == 2;
+      if (src_dtype == DataType::UInt(32) && tgt_is_half_x2) {
+        if (tgt_dtype.is_bfloat16()) {
+          enable_bf16_ = true;
+        } else {
+          enable_fp16_ = true;
+        }
+        os << "make_uint1(" << PrintExpr(value) << ")";
+        return;
+      }
+      if (src_is_half_x2 && tgt_dtype == DataType::UInt(32)) {
+        if (src_dtype.is_bfloat16()) {
+          enable_bf16_ = true;
+        } else {
+          enable_fp16_ = true;
+        }
+        os << "(" << PrintExpr(value) << ").x";
+        return;
+      }
 
       std::string src_val = PrintExpr(value);
       std::string rhs = SSAGetID(src_val, src_dtype);
@@ -3685,6 +3803,30 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
         << "tl.fast_rcp currently supports scalar float32 only";
     os << "tl::fast_rcp(" << PrintExpr(op->args[0]) << ")";
     return true;
+  } else if (op->op.same_as(tvm::tl::ppu::fast_exp2())) {
+    need_math_h_ = true;
+    ICHECK_EQ(op->args.size(), 1U) << "tl.ppu.fast_exp2 expects 1 argument";
+    ICHECK(op->dtype.is_float() && op->dtype.bits() == 32 &&
+           op->dtype.lanes() == 1)
+        << "tl.ppu.fast_exp2 currently supports scalar float32 only";
+    ICHECK(op->args[0].dtype().is_float() && op->args[0].dtype().bits() == 32 &&
+           op->args[0].dtype().lanes() == 1)
+        << "tl.ppu.fast_exp2 expects a scalar float32 argument, got "
+        << op->args[0].dtype();
+    os << "tl::fast_exp2(" << PrintExpr(op->args[0]) << ")";
+    return true;
+  } else if (op->op.same_as(tvm::tl::ppu::fast_tanh())) {
+    need_math_h_ = true;
+    ICHECK_EQ(op->args.size(), 1U) << "tl.ppu.fast_tanh expects 1 argument";
+    ICHECK(op->dtype.is_float() && op->dtype.bits() == 32 &&
+           op->dtype.lanes() == 1)
+        << "tl.ppu.fast_tanh currently supports scalar float32 only";
+    ICHECK(op->args[0].dtype().is_float() && op->args[0].dtype().bits() == 32 &&
+           op->args[0].dtype().lanes() == 1)
+        << "tl.ppu.fast_tanh expects a scalar float32 argument, got "
+        << op->args[0].dtype();
+    os << "tl::fast_tanh(" << PrintExpr(op->args[0]) << ")";
+    return true;
   } else if (op->op.same_as(tl::add2()) || op->op.same_as(tl::sub2()) ||
              op->op.same_as(tl::mul2()) || op->op.same_as(tl::fma2()) ||
              op->op.same_as(tl::max2()) || op->op.same_as(tl::min2()) ||
@@ -3743,8 +3885,10 @@ bool CodeGenTileLangPPU::HandleLateIntrinsicCall(const CallNode *op,
     bool need_cast = dtype.is_bfloat16() || dtype.is_float16();
     std::string native_type;
     if (dtype.is_bfloat16()) {
+      enable_bf16_ = true;
       native_type = "__ppu_bfloat162";
     } else if (dtype.is_float16()) {
+      enable_fp16_ = true;
       native_type = "__half2";
     }
 
@@ -4436,12 +4580,12 @@ void CodeGenTileLangPPU::VisitExpr_(const ShuffleNode *op,
     std::string vec = PrintExpr(op->vectors[0]);
     if (vec_is_bf16x2) {
       enable_bf16_ = true;
-      os << "bfloat16_t(((ppu_bfloat162*)(&(" << vec << ")))->"
+      os << "bfloat16_t(tl::from_uint1<__ppu_bfloat162>(" << vec << ")."
          << (lane == 0 ? "x" : "y") << ")";
     } else {
       enable_fp16_ = true;
-      os << "half_t(((half2*)(&(" << vec << ")))->" << (lane == 0 ? "x" : "y")
-         << ")";
+      os << "half_t(tl::from_uint1<__half2>(" << vec << ")."
+         << (lane == 0 ? "x" : "y") << ")";
     }
     return;
   }
