@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +15,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 
 
@@ -19,8 +23,17 @@ from dataclasses import asdict, dataclass, field
 # 全局配置
 # ---------------------------------------------------------------------------
 
-# 单个用例最长运行时间（秒），超时后强制终止并判定为 FAIL
+# 单个用例最长运行时间（秒）：由 pytest-timeout 在会话内逐用例执行。
 TEST_TIMEOUT_SECONDS = 1 * 60 * 10
+
+# 单个 pytest 会话（= 一个测试文件）的最长运行时间（秒）：
+# harness 级兑底，防止 pytest-timeout 失效或节点级冻结拖垮整轮。
+FILE_TIMEOUT_SECONDS = 1 * 60 * 60
+
+# 本地可无插件运行；板级 CI 始终传入 --timeout，插件未加载时 pytest 会明确报错。
+_HAS_PYTEST_TIMEOUT = False
+with contextlib.suppress(Exception):
+    _HAS_PYTEST_TIMEOUT = importlib.util.find_spec("pytest_timeout") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -33,8 +46,10 @@ class TestConfig:
     """单个测试的配置信息"""
 
     file_path: str  # 测试文件路径
-    test_filter: str | None = None  # pytest -k 过滤或 ::node_id
+    test_filter: str | None = None  # 单个用例的完整 nodeid 后缀
     extra_args: list[str] = field(default_factory=list)  # 额外 pytest 参数
+    collected_filters: list[str] = field(default_factory=list)  # 本会话计划运行的完整 nodeid 后缀
+    has_board_skips: bool = False  # 混合文件必须按 nodeid 指定剩余用例
 
     @property
     def display_name(self) -> str:
@@ -60,55 +75,54 @@ class TestResult:
     xml_failures: int = 0
     xml_errors: int = 0
     xml_skipped: int = 0
-    timed_out: bool = False  # 用例超时被强制终止
+    timed_out: bool = False  # 会话超时被强制终止
+    # 从该会话 JUnit XML 提取的逐用例失败条目 [(testcase name, "FAIL"/"ERROR")]
+    # （在临时 XML 尚存时提取，避免 cleanup 后无法展开）
+    failed_node_names: list[tuple[str, str]] = field(default_factory=list)
+    skipped_node_names: list[str] = field(default_factory=list)
+    session_failure: str = ""
+
+    @property
+    def reported_all_cases(self) -> bool:
+        expected = len(self.config.collected_filters)
+        return self.xml_tests > 0 and (not expected or self.xml_tests == expected)
 
     @property
     def passed(self) -> bool:
-        return self.returncode == 0
+        return (
+            self.returncode == 0
+            and not self.timed_out
+            and not self.session_failure
+            and self.reported_all_cases
+            and self.xml_failures == self.xml_errors == 0
+            and self.xml_skipped < self.xml_tests
+        )
 
     @property
     def skipped(self) -> bool:
-        """Test is considered skipped if all tests were skipped (none failed/errored)."""
-        # 超时的用例一律判定为 FAIL，不算跳过
-        if self.timed_out:
-            return False
-        # pytest exit code 5 means no tests were collected (all deselected/skipped)
-        if self.returncode == 5:
-            return True
-        # If XML was parsed and shows all tests are skipped with no real failures
-        if (
-            self.xml_tests > 0
-            and self.xml_failures == 0
-            and self.xml_errors == 0
-            and self.xml_skipped > 0
+        # conftest 会对运行期全跳过返回 5；裸 rc=5 或中断不视为跳过。
+        return (
+            self.returncode in (0, 5)
+            and not self.timed_out
+            and not self.session_failure
+            and self.reported_all_cases
+            and self.xml_failures == self.xml_errors == 0
             and self.xml_skipped == self.xml_tests
-        ):
-            return True
-        # Non-zero return code but XML shows no failures/errors, only skips
-        return self.returncode != 0 and self.xml_tests > 0 and self.xml_failures == 0 and self.xml_errors == 0 and self.xml_skipped > 0
+        )
 
     @property
     def failed(self) -> bool:
-        """Test is a real failure (not passed, not skipped)."""
         return not self.passed and not self.skipped
 
     @property
+    def failure_count(self) -> int:
+        return max(self.xml_failures + self.xml_errors, int(self.failed))
+
+    @property
     def status_label(self) -> str:
-        # 1. 显式失败 / 错误 / 超时 → FAIL
-        if self.xml_failures > 0 or self.xml_errors > 0:
-            return "FAIL"
-        if self.timed_out:
-            return "FAIL"
-        # 2. 任意 skip（含"部分 skip"和"全 skip"）优先于 PASS，
-        #    避免 returncode == 0 但存在被 pytest 跳过的用例时被误判成 PASS
-        if self.xml_skipped > 0:
+        if self.skipped:
             return "SKIP"
-        if self.returncode == 5:
-            return "SKIP"
-        # 3. 兜底判定
-        if self.returncode == 0:
-            return "PASS"
-        return "FAIL"
+        return "PASS" if self.passed else "FAIL"
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +188,7 @@ _COLLECT_ERROR_TERMINATOR_RE = re.compile(
 )
 # Short-summary `ERROR <path>[::...]` lines emitted in the trailing summary.
 _COLLECT_ERROR_SUMMARY_RE = re.compile(r"^ERROR\s+(\S+\.py)(?:\s*-.*|\s*::.*|\s*)$")
+_COLLECT_NODE_RE = re.compile(r"^[^:]+\.py::\S.*$")
 
 
 def _parse_collection_output(output: str):
@@ -230,7 +245,7 @@ def _parse_collection_output(output: str):
             i += 1
             continue
 
-        if "::" in stripped and stripped:
+        if _COLLECT_NODE_RE.fullmatch(stripped):
             test_lines.append(stripped)
         i += 1
 
@@ -248,10 +263,10 @@ def collect_tests(target_dir):
         synthesize a directory-level CollectionError to fail closed (no silent
         loss of failure signal).
     """
-    cmd = ["pytest", target_dir[0], "--collect-only", "-q"]
+    cmd = ["pytest", target_dir[0], "--collect-only", "-q", "--color=no"]
     for ignore_path in COLLECT_IGNORE_PATHS:
         cmd.extend(["--ignore", ignore_path])
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     test_lines, error_files = _parse_collection_output(result.stdout or "")
 
@@ -361,6 +376,26 @@ def load_skip():
     return {(x["file_path"], x["test_filter"]) for x in data}
 
 
+def _group_tests_by_file(collected: list[TestConfig], skip_set: set) -> list[TestConfig]:
+    grouped: dict[str, TestConfig] = {}
+    board_skipped = 0
+    for test in collected:
+        assert test.test_filter is not None
+        if test.file_path not in grouped:
+            grouped[test.file_path] = TestConfig(file_path=test.file_path)
+        cfg = grouped[test.file_path]
+        # --deselect 按前缀匹配；板级名单必须对完整键做精确比较。
+        if (test.file_path, test.test_filter) in skip_set:
+            cfg.has_board_skips = True
+            board_skipped += 1
+        else:
+            cfg.collected_filters.append(test.test_filter)
+    runnable = [cfg for cfg in grouped.values() if cfg.collected_filters]
+    if board_skipped:
+        print(f"Board skip: {board_skipped} cases, {len(grouped) - len(runnable)} entire files")
+    return runnable
+
+
 def scan_cases(test_dir: tuple[str, str]) -> tuple[list[TestConfig], list[CollectionError]]:
     collected, errors = collect_tests(test_dir)
     print(f"Collected test: {len(collected)}, collection errors: {len(errors)}")
@@ -368,15 +403,40 @@ def scan_cases(test_dir: tuple[str, str]) -> tuple[list[TestConfig], list[Collec
     skip_set = load_skip()
     print(f"skipped test: {len(skip_set)}")
 
-    filtered = [t for t in collected if (t.file_path, t.test_filter) not in skip_set]
-    print(f"filtered test: {len(filtered)}")
+    grouped = _group_tests_by_file(collected, skip_set)
+    print(f"grouped test files: {len(grouped)}")
 
-    return filtered, errors
+    return grouped, errors
 
 
 # ---------------------------------------------------------------------------
 # XML 结果解析
 # ---------------------------------------------------------------------------
+
+
+def _extract_reported_cases(xml_path: str, config: TestConfig) -> tuple[list[tuple[str, str]], list[str]]:
+    """用收集时的 nodeid 恢复 JUnit 中分存于 classname/name 的用例标识。"""
+    by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    filters = config.collected_filters or ([config.test_filter] if config.test_filter else [])
+    for node in filters:
+        scope, _, _ = node.partition("[")[0].rpartition("::")
+        short_name = node[len(scope) + 2 :] if scope else node
+        by_name[short_name].append((scope.replace("::", "."), node))
+
+    failed: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for tc in ET.parse(xml_path).iter("testcase"):
+        name = tc.get("name", "")
+        classname = tc.get("classname", "")
+        matches = [(len(scope), node) for scope, node in by_name[name] if not scope or classname.endswith(f".{scope}")]
+        node = max(matches, default=(0, name))[1]
+        if tc.find("failure") is not None:
+            failed.append((node, "FAIL"))
+        elif tc.find("error") is not None:
+            failed.append((node, "ERROR"))
+        elif tc.find("skipped") is not None:
+            skipped.append(node)
+    return failed, skipped
 
 
 def parse_junit_xml_counts(xml_path: str) -> tuple[int, int, int, int]:
@@ -466,7 +526,7 @@ def _write_timeout_xml(
         "testcase",
         classname=config.file_path,
         file=config.file_path,
-        name=config.test_filter or "timeout",
+        name=config.test_filter or config.file_path,
         time=f"{elapsed:.3f}",
     )
     failure = ET.SubElement(
@@ -487,6 +547,32 @@ def _write_timeout_xml(
     return xml_path
 
 
+def _record_session_failure(result: TestResult, xml_path: str) -> None:
+    """让没有失败 testcase 的异常会话也能在合计和合并报表中显示。"""
+    result.session_failure = "SESSION_FAIL_INCOMPLETE" if result.xml_tests else "SESSION_FAIL_NO_XML"
+    if result.xml_tests:
+        root = ET.parse(xml_path).getroot()
+        if root.tag == "testsuite":
+            suite = root
+            root = ET.Element("testsuites")
+            root.append(suite)
+    else:
+        root = ET.Element("testsuites")
+    suite = ET.SubElement(root, "testsuite", name="pytest-session-error", tests="1", failures="0", errors="1", skipped="0", time="0.000")
+    tc = ET.SubElement(suite, "testcase", classname=result.config.file_path, name="session_error", time="0.000")
+    message = (
+        f"pytest session exited with rc={result.returncode}; JUnit recorded {result.xml_tests} testcases"
+        f" (planned: {len(result.config.collected_filters) or 'unknown'}) without reporting a failure"
+    )
+    error = ET.SubElement(tc, "error", type="SessionError", message=message)
+    tail = _strip_ansi("\n".join((result.stdout, result.stderr)))[-12000:]
+    error.text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "?", tail)
+    ET.ElementTree(root).write(xml_path, encoding="utf-8", xml_declaration=True)
+    result.xml_path = xml_path
+    result.xml_tests += 1
+    result.xml_errors += 1
+
+
 # ---------------------------------------------------------------------------
 # 测试执行
 # ---------------------------------------------------------------------------
@@ -496,7 +582,7 @@ def run_single_test(
     config: TestConfig,
     index: int,
     verbose: bool = False,
-    timeout: int = TEST_TIMEOUT_SECONDS,
+    timeout: int = FILE_TIMEOUT_SECONDS,
 ) -> TestResult:
     """
     运行单个测试（Python pytest 或二进制可执行文件），生成临时 JUnit XML 结果文件。
@@ -509,7 +595,7 @@ def run_single_test(
         config:  测试配置
         index:   测试序号（用于生成唯一临时文件名）
         verbose: 是否输出详细信息
-        timeout: 单个用例的最长运行时间（秒），超时后强制终止并判定为 FAIL
+        timeout: 单个 pytest 会话（per-file）的最长运行时间（秒），超时后强制终止并判定为 FAIL
 
     返回:
         TestResult 包含执行结果、计时和 XML 路径
@@ -517,11 +603,24 @@ def run_single_test(
     return _run_python_test(config, index, verbose, timeout)
 
 
+def _print_output_tail(label: str, text: str, tail_lines: int = 60) -> None:
+    """打印会话输出尾部（per-file 会话输出很长，只保留尾部用于诊断）。"""
+    lines = text.strip().splitlines()
+    if len(lines) <= tail_lines:
+        print(f"  --- {label} 输出 ---")
+        for line in lines:
+            print(f"    {line}")
+        return
+    print(f"  --- {label} 输出 (最后 {tail_lines} 行，共 {len(lines)} 行) ---")
+    for line in lines[-tail_lines:]:
+        print(f"    {line}")
+
+
 def _run_python_test(
     config: TestConfig,
     index: int,
     verbose: bool = False,
-    timeout: int = TEST_TIMEOUT_SECONDS,
+    timeout: int = FILE_TIMEOUT_SECONDS,
 ) -> TestResult:
     """
     运行单个 pytest 测试，生成临时 JUnit XML 结果文件。
@@ -531,23 +630,18 @@ def _run_python_test(
     result = TestResult(config=config)
     temp_xml = f"results_{index}.xml"
 
-    # 构建 pytest 命令
-    target = config.file_path
-    if config.test_filter:
-        target = f"{target}::{config.test_filter}"
+    targets = [config.display_name]
+    if config.has_board_skips:
+        if not config.collected_filters:
+            raise ValueError(f"No selected nodeids for {config.file_path}")
+        # 位置参数中的路径以仓库根目录为准，不依赖 pytest rootdir。
+        targets = [f"{config.file_path}::{node}" for node in config.collected_filters]
 
-    cmd: list[str] = [
-        "pytest",
-        "-v",
-        "--color=yes",
-        "--durations=0",
-        "--showlocals",
-        target,
-        f"--junitxml={temp_xml}",
-    ]
-    # 追加额外参数（如 -x, --timeout 等）
-    if config.extra_args:
-        cmd.extend(config.extra_args)
+    cmd: list[str] = ["pytest", "-v", "--color=yes", "--durations=0", "--showlocals", f"--junitxml={temp_xml}"]
+    if _HAS_PYTEST_TIMEOUT or os.environ.get("CI_TEST_PLATFORM"):
+        cmd.append(f"--timeout={TEST_TIMEOUT_SECONDS}")
+    cmd.extend(config.extra_args)
+    cmd.extend(targets)
 
     # 打印运行信息
     print(f"\n{'=' * 70}")
@@ -560,40 +654,34 @@ def _run_python_test(
     start_time = time.time()
     proc = None
     try:
+        # 不把上一轮 --keep-temp 留下的 XML 当成本次结果。
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_xml)
         # 使用 Popen + 进程组，确保超时时能杀掉整个进程树（含 GPU 子进程）
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            preexec_fn=os.setsid,  # 创建新进程组
+            # 原生库（驱动 stderr 等）可能写出非 UTF-8 字节；替换而非抛 UnicodeDecodeError，
+            # 否则异常会经 future.result() 向上传播并中止整轮（丢失 JUnit 合并与 fail_list）。
+            errors="replace",
+            start_new_session=True,  # 在线程池中避免 preexec_fn
         )
         stdout, stderr = proc.communicate(timeout=timeout)
         result.returncode = proc.returncode
         result.stdout = stdout or ""
         result.stderr = stderr or ""
 
-        # verbose 模式：正常结束后打印完整输出
+        # verbose 模式：打印会话输出尾部（per-file 会话输出很长，全量打印会撑爆日志）
         if verbose and stdout:
-            print(stdout)
-
-        if proc.returncode == 0:
-            print(f"  ✅ 测试通过: {config.display_name}")
-        elif proc.returncode == 5:
-            print(f"  ⏭️ 无测试被收集 (返回码=5): {config.display_name}")
-        else:
-            print(f"  ❌ 测试失败 (返回码={proc.returncode}): {config.display_name}")
-            # 失败时打印 stderr 帮助调试
-            if result.stderr:
-                print("  --- stderr 输出 (最后 20 行) ---")
-                for line in result.stderr.strip().splitlines()[-20:]:
-                    print(f"    {line}")
+            _print_output_tail("stdout", stdout)
 
     except subprocess.TimeoutExpired:
         # 超时：杀掉整个进程组（包含孙进程）
         if proc is not None:
             with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL)
             # 收集超时前已有的输出
             stdout, stderr = proc.communicate()
             result.stdout = stdout or ""
@@ -603,14 +691,9 @@ def _run_python_test(
         print(f"  ❌ 测试超时 (超过 {timeout} 秒)，已强制终止并判定为 FAIL: {config.display_name}")
         # 打印超时前捕获的部分输出
         if result.stdout:
-            print("  --- stdout 输出 (最后 20 行) ---")
-            for line in result.stdout.strip().splitlines()[-20:]:
-                print(f"    {line}")
-    except FileNotFoundError:
-        print("  ❌ 找不到 pytest 命令，请确认已安装 pytest")
-        result.returncode = -1
-    except Exception as e:
-        print(f"  ❌ 执行异常: {e}")
+            _print_output_tail("stdout (超时前)", result.stdout, tail_lines=20)
+    except OSError as e:
+        result.stderr = str(e)
         result.returncode = -1
     finally:
         # 无论成功或失败，都记录生成的 XML 文件
@@ -622,6 +705,9 @@ def _run_python_test(
             # Parse XML to get accurate test counts (pass/fail/skip)
             counts = parse_junit_xml_counts(temp_xml)
             result.xml_tests, result.xml_failures, result.xml_errors, result.xml_skipped = counts
+            # 临时 XML 尚存时提取逐用例失败、跳过条目。
+            if not result.timed_out and (result.xml_failures or result.xml_errors or result.xml_skipped):
+                result.failed_node_names, result.skipped_node_names = _extract_reported_cases(temp_xml, config)
             if verbose:
                 print(f"  📄 已生成临时 XML: {temp_xml}")
                 print(f"     XML 统计: tests={counts[0]}, failures={counts[1]}, errors={counts[2]}, skipped={counts[3]}")
@@ -629,9 +715,11 @@ def _run_python_test(
             if verbose:
                 print(f"  ⚠️ 未生成 XML 文件: {temp_xml}")
 
-    # Re-evaluate status after XML parsing: skipped tests aren't failures
-    if result.skipped and not result.passed:
-        print(f"  ⏭️ 测试被跳过 (非失败): {config.display_name}")
+    if result.failed and not (result.xml_failures or result.xml_errors):
+        _record_session_failure(result, temp_xml)
+    print(f"  {result.status_label} (返回码={result.returncode}): {config.display_name}")
+    if result.failed and result.stderr:
+        _print_output_tail("stderr", result.stderr, tail_lines=20)
 
     return result
 
@@ -810,9 +898,6 @@ def print_summary(results: list[TestResult], output_xml: str) -> None:
         print(f"  {'序号':<6}{'状态':<8}{'耗时':>10}  {'测试用例'}")
         print(f"  {'-' * 6}{'-' * 8}{'-' * 10}  {'-' * 40}")
 
-        passed_count = 0
-        failed_count = 0
-        skipped_count = 0
         total_duration = 0.0
 
         for i, r in enumerate(results, start=1):
@@ -830,23 +915,27 @@ def print_summary(results: list[TestResult], output_xml: str) -> None:
             else:
                 marker = "❌"
 
-            # 运行期 skip 的用例不逐条列出，只计数
+            # 运行期全跳过的会话不逐条列出，只计数；其余会话附用例数注记
             if status != "SKIP":
-                print(f"  {i:<6}{marker} {status:<5}{duration_str:>10}  {name}")
+                case_note = f"  [{r.xml_tests} cases]" if r.xml_tests else ""
+                print(f"  {i:<6}{marker} {status:<5}{duration_str:>10}  {name}{case_note}")
 
-            if status == "PASS":
-                passed_count += 1
-            elif status == "SKIP":
-                skipped_count += 1
-            else:
-                failed_count += 1
             total_duration += r.duration
 
+        # 合计行保持用例级口径（与 per-case 时代的历史数据可比）：
+        # 从各会话的 JUnit XML 统计求和，而不是数会话条目（per-file 批量后
+        # 一个 result = 一个文件/一次 pytest 会话）。
+        synthetic_failures = sum(r.failed and r.xml_failures + r.xml_errors == 0 for r in results)
+        case_total = sum(r.xml_tests for r in results) + synthetic_failures
+        case_fail = sum(r.xml_failures + r.xml_errors for r in results) + synthetic_failures
+        case_skip = sum(r.xml_skipped for r in results)
+        case_pass = case_total - case_fail - case_skip
         print(f"  {'-' * 6}{'-' * 8}{'-' * 10}  {'-' * 40}")
         print(
             f"  {'合计':<6}{'':8}{total_duration:>9.2f}s  "
-            f"通过={passed_count}, 失败={failed_count}, "
-            f"跳过={skipped_count}, 总计={len(results)}"
+            f"通过={case_pass}, 失败={case_fail}, "
+            f"跳过={case_skip}, 总计={case_total}"
+            f"  ({len(results)} 个 pytest 会话)"
         )
 
     print(f"\n  📄 合并结果文件: {os.path.abspath(output_xml)}")
@@ -868,13 +957,39 @@ def dump_fail_list(results: list[TestResult], output_path: str = "fail_list.json
     """
     fail_entries = []
     for r in results:
-        if r.failed:
+        if not r.failed:
+            continue
+        # 会话级超时/收集错误等无逐用例记录的场景：整会话一条
+        if r.timed_out or r.config.test_filter == _COLLECTION_ERROR_FILTER_TAG:
             fail_entries.append(
                 {
                     "file_path": r.config.file_path,
                     "test_filter": r.config.test_filter or "",
                     "extra_args": list(r.config.extra_args),
-                    "reason": "TIMEOUT" if r.timed_out else "N/A",
+                    "reason": "TIMEOUT" if r.timed_out else "COLLECTION_ERROR",
+                }
+            )
+            continue
+        # 常规失败会话：从该会话的 JUnit XML 展开逐用例条目，保持 fail_list
+        # 的用例级粒度（可直接转化为 {BOARD}_skip.json 条目）
+        if r.failed_node_names:
+            for node_name, kind in r.failed_node_names:
+                fail_entries.append(
+                    {
+                        "file_path": r.config.file_path,
+                        "test_filter": node_name,
+                        "extra_args": list(r.config.extra_args),
+                        "reason": kind,
+                    }
+                )
+        else:
+            # XML 缺失/不可解析：fail-closed，保留整会话条目
+            fail_entries.append(
+                {
+                    "file_path": r.config.file_path,
+                    "test_filter": r.config.test_filter or "",
+                    "extra_args": list(r.config.extra_args),
+                    "reason": r.session_failure or "SESSION_FAIL_NO_XML",
                 }
             )
 
@@ -889,18 +1004,22 @@ def dump_fail_list(results: list[TestResult], output_path: str = "fail_list.json
 
 
 def dump_skip_list(results: list[TestResult], output_path: str = "skip_list.json") -> None:
-    """
-    运行期 skip 不需要持久化——写空列表保持文件契约即可。
-
-    参数:
-        results:     所有测试运行结果
-        output_path: 输出文件路径 (默认: skip_list.json)
-    """
+    entries = [
+        {
+            "file_path": result.config.file_path,
+            "test_filter": node,
+            "extra_args": list(result.config.extra_args),
+            "reason": "SKIPPED",
+        }
+        for result in results
+        if result.xml_skipped > 0
+        for node in result.skipped_node_names or [result.config.test_filter or ""]
+    ]
     with open(output_path, "w", encoding="utf-8") as f:
-        json.dump([], f, indent=2, ensure_ascii=False)
+        json.dump(entries, f, indent=2, ensure_ascii=False)
 
     print(f"\n{'=' * 70}")
-    print(f"📝 跳过用例列表已保存到: {output_path}（运行期 skip 不写入）")
+    print(f"📝 跳过用例列表已保存到: {output_path}（共 {len(entries)} 个）")
     print(f"{'=' * 70}\n")
 
 
@@ -1040,8 +1159,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--timeout",
         type=int,
-        default=TEST_TIMEOUT_SECONDS,
-        help="单个用例最长运行时间（秒），超时强制终止并判定为 FAIL (默认: 7200，即 2 小时)",
+        default=FILE_TIMEOUT_SECONDS,
+        help=(
+            "单个 pytest 会话（一个测试文件）的最长运行时间（秒），超时强制终止并判定为 FAIL "
+            f"(默认: {FILE_TIMEOUT_SECONDS}；用例级超时由 pytest-timeout 按 {TEST_TIMEOUT_SECONDS}s 执行)"
+        ),
     )
     parser.add_argument(
         "--maxfail",
@@ -1059,7 +1181,7 @@ def main(argv: list[str] | None = None) -> int:
         "--limit",
         type=int,
         default=0,
-        help="Max test cases per directory group (0=no limit)",
+        help="Max test files per directory group (0=no limit)",
     )
 
     args = parser.parse_args(argv)
@@ -1100,6 +1222,8 @@ def main(argv: list[str] | None = None) -> int:
         d for d in os.listdir("testing/python") if os.path.isdir(os.path.join("testing/python", d)) and d not in TESTING_SKIP_DIRS
     )
     test_dirs += [(f"testing/python/{d}", ".") for d in testing_subdirs]
+    # 顶层单文件不在 testing/python 子目录遍历范围内，显式加入以覆盖 CI harness 自身的回归测试。
+    test_dirs += [("testing/python/test_ci_timeout_reporting.py", ".")]
     test_configs: list[TestConfig] = []
     all_collection_errors: list[CollectionError] = []
     for dir_tuple in test_dirs:
@@ -1107,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
         # 目录组做截断（take first N per group），既能覆盖多个目录又快速跑通。
         group, group_errors = scan_cases(dir_tuple)
         if args.limit > 0 and len(group) > args.limit:
-            print(f"✂️ 目录组 {dir_tuple[0]}: 应用 --limit={args.limit}，保留前 {args.limit} 个用例（收集 {len(group)} 个）")
+            print(f"✂️ 目录组 {dir_tuple[0]}: 应用 --limit={args.limit}，保留前 {args.limit} 个测试文件（可运行 {len(group)} 个）")
             group = group[: args.limit]
         test_configs.extend(group)
         all_collection_errors.extend(group_errors)
@@ -1129,7 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
     if not test_configs:
         print("⚠️ 没有配置任何测试用例")
 
-    print(f"📋 共 {len(test_configs)} 个测试用例待运行")
+    print(f"📋 共 {len(test_configs)} 个 pytest 会话（per-file）待运行")
     print(f"📄 输出文件: {args.output}")
     workers = max(1, args.workers)
     print(
@@ -1138,7 +1262,7 @@ def main(argv: list[str] | None = None) -> int:
         + (f" | --limit={args.limit}/目录组" if args.limit > 0 else "")
     )
 
-    # 每个用例复用 run_single_test，其内部已用 Popen + os.setsid 进程组 +
+    # 每个文件复用 run_single_test，其内部已用 Popen 独立进程组 +
     # timeout + SIGKILL + 独立 results_{idx}.xml 保证隔离；这里仅在其外层
     # 用线程池并发调度。线程只是阻塞等待 communicate，无需跨进程 pickle。
     results: list[TestResult] = []
@@ -1172,7 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
         # 沿用现有 TestResult.failed 口径统计真实失败（不含 skip）
         if result.failed and args.maxfail > 0:
             with fail_lock:
-                fail_count += 1
+                fail_count += result.failure_count
                 if fail_count >= args.maxfail:
                     stop_event.set()
 
